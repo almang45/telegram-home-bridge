@@ -106,14 +106,13 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
       - name: gitleaks
-        # Tag pushes point at commits already scanned on master.
-        if: github.ref_type != 'tag'
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_COMMENTS: "false"
       - name: SonarCloud scan + quality gate
-        if: vars.SONAR_ENABLED == 'true'
+        # Dependabot runs cannot read Actions secrets, so SONAR_TOKEN would be empty.
+        if: vars.SONAR_ENABLED == 'true' && github.actor != 'dependabot[bot]'
         uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
