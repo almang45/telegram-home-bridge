@@ -20,7 +20,10 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from bridge.storage.core_repo import CORE_DB
+
 DEFAULT_MODEL = "claude-sonnet-5-5"
+_CORE_DB_FILES = frozenset(CORE_DB + suffix for suffix in ("", "-wal", "-shm", "-journal"))
 
 
 class ConfigError(Exception):
@@ -74,6 +77,11 @@ class Group(BaseModel):
         resolved = (data_dir / value).resolve()
         if not resolved.is_relative_to(data_dir):
             raise ValueError(f"must be under {data_dir}")
+        if resolved == data_dir:
+            raise ValueError("must be a file, not the data dir itself")
+        # SQLite sidecars count too: a handler writing them would corrupt core.db.
+        if resolved.parent == data_dir and resolved.name in _CORE_DB_FILES:
+            raise ValueError(f"{CORE_DB} is reserved for the bridge")
         return resolved
 
     @field_validator("tz")
