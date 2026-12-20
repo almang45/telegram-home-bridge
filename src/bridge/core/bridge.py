@@ -1,6 +1,7 @@
 """Admission, per-chat serial queues and dispatch of Telegram updates to handlers."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -9,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from telegram import Update
-from telegram.error import TelegramError
+from telegram.error import BadRequest, TelegramError
 
 from bridge.core.config import AppConfig
 from bridge.core.limits import DailyLimitError, Throttle, UserRateLimiter
@@ -125,6 +126,7 @@ class Bridge:
         # Albums whose first part was rate limited: later parts are dropped, not handled alone.
         self._rejected_albums: dict[AlbumKey, asyncio.TimerHandle] = {}
         self._draining = False
+        self._stop_jobs = asyncio.Event()
 
     async def receive(self, updates: Sequence[Update], next_offset: int) -> None:
         """Persist a fetched batch, confirm it to Telegram via the offset, then admit it."""
@@ -194,6 +196,10 @@ class Bridge:
         if not backlog and not await self._within_rate(incoming, incoming.user_id):
             if album_key is not None:
                 self._reject_album(album_key)
+            return
+        if incoming.kind == "callback_query":
+            # Button presses only touch the handler's DB: answered now, never behind a model call.
+            await self._run(_Job(incoming, route, correlation_id))
             return
         queue = self._queue_for(incoming.queue_key)
         if queue.full():
@@ -281,20 +287,24 @@ class Bridge:
                 queue.task_done()
                 continue
             try:
-                inc = job.incoming
-                with log_context(
-                    correlation_id=job.correlation_id,
-                    update_id=inc.update_id,
-                    chat_id=inc.chat_id,
-                    user_id=inc.user_id,
-                    handler=job.route.group.handler,
-                ):
-                    await self._process(job)
-            except Exception:
-                # The update stays in the inbox and is retried on the next start.
-                log.exception("worker.job_failed")
+                await self._run(job)
             finally:
                 queue.task_done()
+
+    async def _run(self, job: _Job) -> None:
+        inc = job.incoming
+        try:
+            with log_context(
+                correlation_id=job.correlation_id,
+                update_id=inc.update_id,
+                chat_id=inc.chat_id,
+                user_id=inc.user_id,
+                handler=job.route.group.handler,
+            ):
+                await self._process(job)
+        except Exception:
+            # The update stays in the inbox and is retried on the next start.
+            log.exception("worker.job_failed")
 
     async def _process(self, job: _Job) -> None:
         inc, route, parts = job.incoming, job.route, [job.incoming]
@@ -354,6 +364,10 @@ class Bridge:
                         await self._telegram.edit(chat_id, item.message_id, item.text)
                     case Notice():
                         pass  # answered together with the callback query
+            except BadRequest as exc:
+                # A refresh that changes nothing (a repeated press) is not a lost reply.
+                if "message is not modified" not in str(exc).lower():
+                    log.error("reply.failed", extra={"error": type(exc).__name__})
             except TelegramError as exc:
                 # shortcut: no resend; add an outbox with retry if lost replies show up in logs.
                 log.error("reply.failed", extra={"error": type(exc).__name__})
@@ -375,7 +389,10 @@ class Bridge:
     async def _run_job(self, route: Route, job: ScheduledJob) -> None:
         group = route.group
         while True:
-            await asyncio.sleep(job.every.total_seconds())
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._stop_jobs.wait(), job.every.total_seconds())
+            if self._stop_jobs.is_set():
+                return
             with log_context(
                 correlation_id=new_correlation_id(), handler=group.handler, job=job.name
             ):
@@ -414,12 +431,12 @@ class Bridge:
     async def drain(self, grace_s: float) -> bool:
         """Finish in-flight jobs for up to grace_s; queued ones are not started and replay later."""
         self._draining = True
-        # Scheduled work is periodic and idempotent: stopping it mid-run loses nothing.
-        for job in self._jobs:
-            job.cancel()
-        await asyncio.gather(*self._jobs, return_exceptions=True)
+        # A job run is let finish with its edits sent: cut short, it could leave a meal
+        # confirmed while its message still shows the buttons.
+        self._stop_jobs.set()
+        jobs = asyncio.gather(*self._jobs, return_exceptions=True)
         try:
-            await asyncio.wait_for(self.join(), timeout=grace_s)
+            await asyncio.wait_for(asyncio.gather(self.join(), jobs), timeout=grace_s)
             drained = True
         except TimeoutError:
             drained = False
