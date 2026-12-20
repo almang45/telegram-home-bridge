@@ -160,7 +160,7 @@ class CalorieHandler:
         return render.meal_text(
             meal,
             header=header,
-            day_total_kcal=self._repo.day_total_kcal(user.telegram_id, day, tz),
+            day_total_kcal=self._repo.day_total_kcal(user.telegram_id, day, tz, plus_meal=meal.id),
             target_kcal=user.daily_target_kcal,
         )
 
@@ -169,18 +169,17 @@ class CalorieHandler:
         meal = self._repo.meal(parsed[1]) if parsed else None
         if parsed is None or meal is None or callback.message_id is None:
             return [Notice(render.UNKNOWN_BUTTON_TEXT)]
+        if meal.bot_message_id != callback.message_id:
+            # Buttons on an older copy (a replayed reply) or crafted callback data for another meal.
+            log.info("calorie.callback_rejected", extra={"reason": "wrong_message"})
+            return [Notice(render.UNKNOWN_BUTTON_TEXT)]
         if callback.user_id != meal.telegram_id:
             log.info("calorie.callback_rejected", extra={"reason": "not_owner"})
             return [Notice(render.NOT_OWNER_TEXT)]
         action = parsed[0]
         status = _ACTION_STATUS[action]
         if not self._repo.set_status(meal.id, status, expected="pending"):
-            # Pressed twice or after auto-confirm: refresh the message so the buttons go away.
-            current = self._repo.meal(meal.id) or meal
-            return [
-                Notice(render.ALREADY_DONE_TEXT),
-                self._final_edit(callback.message_id, current),
-            ]
+            return self._already_done(callback.message_id, self._repo.meal(meal.id) or meal)
         log.info("calorie.meal_updated", extra={"meal_id": meal.id, "status": status})
         updated = replace(meal, status=status)
         if action == render.ACTION_CORRECT:
@@ -192,6 +191,13 @@ class CalorieHandler:
             Notice(render.ACTION_NOTICE[action]),
             self._final_edit(callback.message_id, updated),
         ]
+
+    def _already_done(self, message_id: int, current: Meal) -> Sequence[Outgoing]:
+        if current.status == "deleted":
+            # Its message already says cancelled or asks for a correction: leave it.
+            return [Notice(render.ALREADY_DONE_TEXT)]
+        # Saved meanwhile (auto-confirm): refresh so buttons left by a failed edit go away.
+        return [Notice(render.ALREADY_DONE_TEXT), self._final_edit(message_id, current)]
 
     def _final_edit(self, message_id: int, meal: Meal, header: str = render.SAVED_HEADER) -> Edit:
         if meal.status == "deleted":
@@ -206,11 +212,26 @@ class CalorieHandler:
 
     async def auto_confirm(self) -> Sequence[Outgoing]:
         cutoff = self._now() - timedelta(minutes=self._settings.auto_confirm_after_min)
-        confirmed = self._repo.confirm_stale(cutoff)
-        if confirmed:
-            log.info("calorie.auto_confirmed", extra={"meals": len(confirmed)})
-        return [
-            self._final_edit(m.bot_message_id, m, render.AUTO_SAVED_HEADER)
-            for m in confirmed
-            if m.bot_message_id is not None
-        ]
+        out: list[Outgoing] = []
+        for meal in self._repo.stale_pending(cutoff):
+            try:
+                out.extend(self._settle(meal))
+            except Exception:
+                # One bad meal must not hold back the others; it is retried on the next tick.
+                log.exception("calorie.auto_confirm_failed", extra={"meal_id": meal.id})
+        return out
+
+    def _settle(self, meal: Meal) -> Sequence[Outgoing]:
+        if meal.bot_message_id is None:
+            # Its reply never reached the chat, so the user never saw or kept it.
+            if self._repo.set_status(meal.id, "deleted", expected="pending"):
+                log.info("calorie.unseen_deleted", extra={"meal_id": meal.id})
+            return []
+        # Built before confirming: a failure here leaves the meal pending, never saved with buttons.
+        edit = self._final_edit(
+            meal.bot_message_id, replace(meal, status="confirmed"), render.AUTO_SAVED_HEADER
+        )
+        if not self._repo.set_status(meal.id, "confirmed", expected="pending"):
+            return []  # pressed between the select and now
+        log.info("calorie.auto_confirmed", extra={"meal_id": meal.id})
+        return [edit]

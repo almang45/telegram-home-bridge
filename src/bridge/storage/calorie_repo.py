@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -157,26 +157,27 @@ class CalorieRepository:
         )
         return cur.rowcount == 1
 
-    def confirm_stale(self, created_before: datetime) -> list[Meal]:
-        """Confirm pending meals created before the cutoff; returns the ones it confirmed."""
+    def stale_pending(self, created_before: datetime) -> list[Meal]:
+        """Pending meals created before the cutoff, oldest first."""
         rows = self._conn.execute(
             f"{_SELECT} WHERE status = 'pending' AND created_at < ? ORDER BY id",
             (_utc(created_before),),
         ).fetchall()
-        stale = [_meal(r) for r in rows]
-        return [
-            replace(m, status="confirmed")
-            for m in stale
-            if self.set_status(m.id, "confirmed", expected="pending")
-        ]
+        return [_meal(r) for r in rows]
 
-    def day_total_kcal(self, telegram_id: int, day: date, tz: ZoneInfo) -> float:
-        """Sum of pending and confirmed meals eaten on `day` in the user's time zone."""
+    def day_total_kcal(
+        self, telegram_id: int, day: date, tz: ZoneInfo, *, plus_meal: int | None = None
+    ) -> float:
+        """Meals eaten on `day` in the user's time zone that the user saw or kept.
+
+        A pending meal counts once its reply is out; `plus_meal` counts one still being replied.
+        """
         start, end = local_day_bounds(day, tz)
         row = self._conn.execute(
             "SELECT COALESCE(SUM(total_kcal), 0) FROM meals WHERE telegram_id = ?"
-            " AND eaten_at >= ? AND eaten_at < ? AND status != 'deleted'",
-            (telegram_id, _utc(start), _utc(end)),
+            " AND eaten_at >= ? AND eaten_at < ? AND (status = 'confirmed'"
+            " OR (status = 'pending' AND (bot_message_id IS NOT NULL OR id = ?)))",
+            (telegram_id, _utc(start), _utc(end), plus_meal),
         ).fetchone()
         return float(row[0])
 

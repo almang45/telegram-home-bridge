@@ -128,9 +128,12 @@ def press(update_id: int, data: str, *, user_id: int = ALICE, message_id: int = 
     return inc
 
 
-def only_reply(out: Any) -> Reply:
+def only_reply(out: Any, *, sent_as: int = 500) -> Reply:
+    """The single reply, delivered as the bridge would: a meal reply learns its message id."""
     [reply] = out
     assert isinstance(reply, Reply)
+    if reply.on_sent is not None:
+        reply.on_sent(sent_as)
     return reply
 
 
@@ -166,7 +169,7 @@ async def test_two_users_get_separate_daily_totals(make_env: Callable[..., Env])
     env = make_env(
         meal_payload(item(kcal=500)), meal_payload(item(kcal=300)), meal_payload(item(kcal=200))
     )
-    await env.handler.handle_message(photo(1, user_id=ALICE))
+    only_reply(await env.handler.handle_message(photo(1, user_id=ALICE)))
     bob = only_reply(await env.handler.handle_message(photo(2, user_id=BOB)))
     alice = only_reply(await env.handler.handle_message(photo(3, user_id=ALICE)))
     assert bob.text.endswith("Hari ini: 300 / 2.000 kkal (sisa 1.700 kkal)")
@@ -243,10 +246,8 @@ async def test_unknown_button_gets_a_notice(make_env: Callable[..., Env], data: 
 
 async def test_stale_pending_meals_are_auto_confirmed(make_env: Callable[..., Env]) -> None:
     env = make_env(meal_payload(), meal_payload(), calorie={"auto_confirm_after_min": 5})
-    first = only_reply(await env.handler.handle_message(photo(1)))
-    assert first.on_sent is not None
-    first.on_sent(601)
-    await env.handler.handle_message(photo(2))  # never sent, so no message to edit
+    only_reply(await env.handler.handle_message(photo(1)), sent_as=601)
+    await env.handler.handle_message(photo(2))  # its reply never went out
     [job] = env.handler.scheduled_jobs()
     assert job.every == timedelta(minutes=1)
     env.clock.now += timedelta(minutes=4)
@@ -256,10 +257,63 @@ async def test_stale_pending_meals_are_auto_confirmed(make_env: Callable[..., En
     assert isinstance(edit, Edit)
     assert edit.message_id == 601
     assert edit.text.startswith(render.AUTO_SAVED_HEADER)
-    assert {
-        m.status for m in env.repo.meals_between(ALICE, NOON_WIB.date(), NOON_WIB.date(), WIB)
-    } == {"confirmed"}
+    # The unseen meal is dropped, not saved, and stays out of the day total.
+    assert edit.text.endswith("Hari ini: 520 / 2.000 kkal (sisa 1.480 kkal)")
+    seen = env.repo.meal_by_source(GROUP_A, 10)
+    unseen = env.repo.meal_by_source(GROUP_A, 20)
+    assert seen is not None
+    assert unseen is not None
+    assert (seen.status, unseen.status) == ("confirmed", "deleted")
     assert await job.run() == []
+
+
+async def test_auto_confirm_failure_leaves_the_meal_pending(
+    make_env: Callable[..., Env], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = make_env(meal_payload(), meal_payload(), calorie={"auto_confirm_after_min": 5})
+    only_reply(await env.handler.handle_message(photo(1)), sent_as=601)
+    only_reply(await env.handler.handle_message(photo(2)), sent_as=602)
+    broken = env.repo.meal_by_source(GROUP_A, 10)
+    assert broken is not None
+    real = env.handler._final_edit
+
+    def fail_first(message_id: int, meal: Any, header: str = render.SAVED_HEADER) -> Edit:
+        if meal.id == broken.id:
+            raise LookupError("boom")
+        return real(message_id, meal, header)
+
+    monkeypatch.setattr(env.handler, "_final_edit", fail_first)
+    env.clock.now += timedelta(minutes=6)
+    [edit] = await env.handler.auto_confirm()
+    # The failed meal keeps its buttons and stays pending, the next one is still saved.
+    assert isinstance(edit, Edit)
+    assert edit.message_id == 602
+    assert (m := env.repo.meal(broken.id)) is not None
+    assert m.status == "pending"
+    monkeypatch.undo()
+    [retry] = await env.handler.auto_confirm()
+    assert isinstance(retry, Edit)
+    assert retry.message_id == 601
+
+
+async def test_button_on_another_message_is_rejected(make_env: Callable[..., Env]) -> None:
+    env = make_env(meal_payload())
+    reply = only_reply(await env.handler.handle_message(photo(1)), sent_as=500)
+    out = await env.handler.handle_callback(press(2, reply.buttons[0].data, message_id=501))
+    assert out == [Notice(render.UNKNOWN_BUTTON_TEXT)]
+    assert (m := env.repo.meal_by_source(GROUP_A, 10)) is not None
+    assert m.status == "pending"
+
+
+async def test_second_press_after_correct_keeps_the_correction_text(
+    make_env: Callable[..., Env],
+) -> None:
+    env = make_env(meal_payload())
+    reply = only_reply(await env.handler.handle_message(photo(1)))
+    first = await env.handler.handle_callback(press(2, reply.buttons[1].data))
+    assert first == [Notice(render.CORRECT_NOTICE), Edit(500, render.CORRECT_TEXT)]
+    again = await env.handler.handle_callback(press(3, reply.buttons[1].data))
+    assert again == [Notice(render.ALREADY_DONE_TEXT)]
 
 
 async def test_pending_header_shows_configured_timeout(make_env: Callable[..., Env]) -> None:

@@ -34,6 +34,8 @@ Status: M2 (calorie MVP). Long polling, allowlist, per-chat queues, the `echo` h
 3. Per-user token bucket for live traffic only (backlog from downtime and replayed inbox entries
    are never rate limited), then one serial queue per `(chat_id, thread_id)`; chats run in parallel.
    A full queue makes intake wait instead of dropping, so Telegram keeps holding later updates.
+   Button presses (`callback_query`) skip the queue and are answered at once, so a press never
+   waits behind a model call; they only touch the handler's own database.
    An album (media group) arrives as one update per photo or file. The first part takes its
    place in the queue and later parts join it; once the worker picks the album up it waits until
    1.5 s pass without a new part (or 10 parts arrived), so a full queue or a long model call ahead
@@ -85,7 +87,9 @@ A group with `handler: calorie` logs meals per person from a photo, an album or 
   and what is left of the daily target, with **Simpan / Koreksi / Batal** buttons. Only the
   person who sent the meal can press them; the message is edited afterwards so they are gone.
   Koreksi and Batal soft-delete the meal (send it again with the right portion to correct it).
-  Meals nobody confirms are saved after `auto_confirm_after_min`.
+  Meals nobody confirms are saved after `auto_confirm_after_min`; a meal whose reply never
+  reached the chat is dropped instead, and never counts in "Hari ini". A button only works on
+  the message it was sent with. On shutdown a running auto-confirm finishes and sends its edits.
 - Below `min_confidence` (or with no recognisable food) nothing is saved; the bot asks a fixed
   question about the portion, the dish or how it was cooked.
 - Photos are fetched into memory only (largest Telegram size under `photo_max_side_px`, at most

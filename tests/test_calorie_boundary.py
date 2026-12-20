@@ -185,10 +185,11 @@ async def test_no_output_carries_free_model_text(tmp_path: Path) -> None:
         outputs += out
         for reply in out:
             if isinstance(reply, Reply) and reply.buttons:
+                assert reply.on_sent is not None
+                reply.on_sent(20_000 + n)
                 choice = rng.choice(reply.buttons)
-                outputs += await handler.handle_callback(
-                    from_update(callback_update(10_000 + n, data=choice.data))  # type: ignore[arg-type]
-                )
+                press = callback_update(10_000 + n, data=choice.data, message_id=20_000 + n)
+                outputs += await handler.handle_callback(from_update(press))  # type: ignore[arg-type]
     outputs += await handler.auto_confirm()
     assert outputs
     for o in outputs:
