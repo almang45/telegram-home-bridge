@@ -50,6 +50,18 @@ that before SIGKILL: set `TimeoutStopSec=300` in the systemd unit (Quadlet: `[Se
 M4), or `podman stop -t 300` / `podman run --stop-timeout 300` when running by hand. Podman's
 default of 10 s would kill a busy bridge mid-call.
 
+### Rolling back to an older image
+
+Migrations only move forward, and an older image starts fine on a newer `core.db` (it ignores
+columns and tables it does not know). Two of them change behaviour, so clean up first, with the
+bridge stopped:
+
+- `0004_inbox_dead_letter`: an image without it replays dead-lettered rows, fails on the first
+  one and crash-loops. Delete them: `sqlite3 /data/core.db "DELETE FROM inbox WHERE failed_at IS
+  NOT NULL"`.
+- `0005_migrated_chats`: an image without it leaves a migrated supergroup on its next message.
+  Put each `new_chat_id` from `SELECT * FROM migrated_chats` into `groups.yaml` before downgrading.
+
 ## Local development
 
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.12.
