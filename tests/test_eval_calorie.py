@@ -110,6 +110,29 @@ def test_items_match_by_name_once_each() -> None:
     ]
 
 
+def test_exact_names_match_before_containment() -> None:
+    refs = [RefItem(name="nasi", kcal=140), RefItem(name="nasi goreng", kcal=500)]
+    got = match_items(refs, [("nasi goreng", 520), ("nasi", 130)])
+    assert [(i.ref_name, i.est_name) for i in got] == [
+        ("nasi", "nasi"),
+        ("nasi goreng", "nasi goreng"),
+    ]
+
+
+def test_containment_pairs_the_longest_names_first() -> None:
+    refs = [RefItem(name="nasi", kcal=140), RefItem(name="nasi goreng", kcal=500)]
+    got = match_items(refs, [("nasi goreng spesial", 520), ("nasi putih", 130), ("  ", 9)])
+    assert [(i.ref_name, i.est_name) for i in got] == [
+        ("nasi", "nasi putih"),
+        ("nasi goreng", "nasi goreng spesial"),
+    ]
+
+
+def test_empty_estimated_names_never_match() -> None:
+    [got] = match_items([RefItem(name="teh", kcal=80)], [("", 5), (" ", 6)])
+    assert got.est_name is None
+
+
 @pytest.mark.parametrize(
     ("cases", "message"),
     [

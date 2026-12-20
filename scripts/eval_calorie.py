@@ -16,7 +16,7 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -141,17 +141,29 @@ def _norm(name: str) -> str:
 def match_items(
     refs: Sequence[RefItem], estimated: Sequence[tuple[str, float]]
 ) -> tuple[ItemResult, ...]:
-    """Pair each reference item with an unused estimated item whose name contains it, or that
-    its name contains (case and spacing ignored); unmatched references get no estimate."""
-    unused = list(estimated)
-    out: list[ItemResult] = []
-    for ref in refs:
-        want = _norm(ref.name)
-        hit = next((e for e in unused if want in _norm(e[0]) or _norm(e[0]) in want), None)
+    """Pair each reference item with at most one estimated item, names compared with case and
+    spacing ignored: exact names first, then containment with the longest names first, so
+    "nasi" never takes "nasi goreng". Unmatched references get no estimate."""
+    unused = sorted((e for e in estimated if _norm(e[0])), key=lambda e: -len(_norm(e[0])))
+    hits: dict[int, tuple[str, float]] = {}
+
+    def pair(index: int, matches: Callable[[str, str], bool]) -> None:
+        want = _norm(refs[index].name)
+        hit = next((e for e in unused if matches(want, _norm(e[0]))), None)
         if hit is not None:
             unused.remove(hit)
-        out.append(ItemResult(ref.name, ref.kcal, hit[0] if hit else None, hit[1] if hit else None))
-    return tuple(out)
+            hits[index] = hit
+
+    named = [i for i, ref in enumerate(refs) if _norm(ref.name)]
+    for index in named:
+        pair(index, lambda want, got: want == got)
+    for index in sorted(
+        (i for i in named if i not in hits), key=lambda i: -len(_norm(refs[i].name))
+    ):
+        pair(index, lambda want, got: want in got or got in want)
+    return tuple(
+        ItemResult(ref.name, ref.kcal, *hits.get(i, (None, None))) for i, ref in enumerate(refs)
+    )
 
 
 def _images(set_dir: Path, case: Case, max_side: int) -> tuple[Image, ...]:
