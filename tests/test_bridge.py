@@ -947,3 +947,29 @@ async def test_commands_are_registered_once_per_chat(
     ]
     await env.bridge.register_commands()
     assert env.tg.commands == {GROUP_A: ("today", "week"), GROUP_B: ("today", "week")}
+
+
+async def test_forbidden_send_is_logged_once_a_day_per_chat(
+    tmp_path: Path,
+    core_repo: CoreRepository,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "out")])
+
+    async def kicked(*args: object) -> int:
+        raise Forbidden("bot was kicked from the group chat")
+
+    monkeypatch.setattr(env.tg, "send", kicked)
+
+    def failures() -> int:
+        return sum(r.getMessage() == "reply.failed" for r in caplog.records)
+
+    for _ in range(3):  # e.g. the recap retried every minute
+        await env.bridge._deliver(GROUP_A, None, [Reply("recap")])
+    assert failures() == 1
+    await env.bridge._deliver(GROUP_B, None, [Reply("recap")])
+    assert failures() == 2
+    env.clock.now += 86400
+    await env.bridge._deliver(GROUP_A, None, [Reply("recap")])
+    assert failures() == 3

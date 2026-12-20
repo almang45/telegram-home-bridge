@@ -121,7 +121,8 @@ once the message reached the chat: a machine that was off at recap time sends th
 on its first check after start, a restart never sends it again, and a failed send is retried
 on the next check. Only the latest due day is caught up. On the very first check (no recap
 recorded yet) the latest due day is only marked as sent, so a fresh install never posts a recap
-for a day it was not running.
+for a day it was not running. If the bot was removed from the group (Forbidden) the recap is
+retried every minute, but the failure is logged at most once a day per chat.
 
 ### Commands
 
