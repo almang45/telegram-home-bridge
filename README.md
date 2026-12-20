@@ -102,6 +102,13 @@ A group with `handler: calorie` logs meals per person from a photo, an album or 
   zone, created on the first message with `daily_target_kcal` and the group's `tz`) and `meals`.
   The handler has no access to `core.db` or other handlers' files.
 
+### Accuracy evaluation
+
+`make eval SET=eval/<set> [MODEL=...]` runs the estimate on a set of your own photos with
+reference values and prints the error table; each run is saved per model and prompt version.
+Offline only (real model calls), never in CI; photos and results are git-ignored. Format and
+options: [eval/README.md](eval/README.md).
+
 ## Local development
 
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.12.

@@ -1,0 +1,20 @@
+# Synthetic, text-only sample (no photos, no personal data); reference values are typical
+# label/table figures, not weighed. Copy the layout for a real set under eval/<name>/.
+cases:
+  - id: nasi-goreng-telur
+    text: "nasi goreng 1 piring, telur ceplok 1"
+    total_kcal: 610
+    items:
+      - {name: nasi goreng, kcal: 520}
+      - {name: telur, kcal: 90}
+  - id: soto-ayam
+    text: "soto ayam 1 mangkuk, nasi putih 1 centong"
+    total_kcal: 440
+    items:
+      - {name: soto ayam, kcal: 310}
+      - {name: nasi, kcal: 130}
+  - id: es-teh-manis
+    text: "es teh manis 1 gelas"
+    total_kcal: 90
+    items:
+      - {name: es teh, kcal: 90}

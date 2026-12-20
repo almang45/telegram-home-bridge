@@ -1,4 +1,4 @@
-.PHONY: lint test build run
+.PHONY: lint test build run eval
 
 CONTAINER ?= podman
 IMAGE ?= telegram-home-bridge:dev
@@ -19,3 +19,8 @@ build:
 run:
 	mkdir -p data
 	BRIDGE_DATA_DIR=./data uv run bridge
+
+# Offline accuracy check against the real model (#25), never in CI: make eval SET=eval/<set>
+MODEL ?= claude-sonnet-5-5
+eval:
+	uv run python -m scripts.eval_calorie $(SET) --model $(MODEL)

@@ -7,6 +7,11 @@ config/groups.yaml
 *.db-journal
 *.sqlite3
 data/
+# Evaluation photos and results are personal; only the format notes and the synthetic sample.
+/eval/*
+!/eval/README.md
+!/eval/sample/
+/eval/sample/results/
 
 # Python
 __pycache__/
