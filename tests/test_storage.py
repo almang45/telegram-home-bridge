@@ -27,7 +27,7 @@ def test_pragmas(tmp_path: Path) -> None:
 def test_empty_db_gets_schema_and_restart_changes_nothing(tmp_path: Path) -> None:
     path = tmp_path / "core.db"
     first = db.open_db(path, CORE_MIGRATIONS)
-    assert db.current_version(first) == 1
+    assert db.current_version(first) == len(db.discover(CORE_MIGRATIONS))
     before = _schema(first)
     versions = first.execute("SELECT version, applied_at FROM schema_version").fetchall()
     first.close()
@@ -35,7 +35,7 @@ def test_empty_db_gets_schema_and_restart_changes_nothing(tmp_path: Path) -> Non
     second = db.open_db(path, CORE_MIGRATIONS)
     assert _schema(second) == before
     assert second.execute("SELECT version, applied_at FROM schema_version").fetchall() == versions
-    assert {"poll_state", "processed_updates", "schema_version"} <= {n for n, _ in before}
+    assert {"poll_state", "processed_updates", "schema_version", "inbox"} <= {n for n, _ in before}
 
 
 def test_failed_migration_rolls_back(tmp_path: Path) -> None:
@@ -84,3 +84,38 @@ def test_state_survives_reopen(tmp_path: Path) -> None:
     assert reopened.get_offset() == 42
     assert reopened.is_processed(41)
     reopened.close()
+
+
+def test_stash_is_atomic_and_skips_known(core_repo: CoreRepository) -> None:
+    assert core_repo.stash([(1, "{}"), (2, "{}")], 3) == [1, 2]
+    assert core_repo.complete(1)
+    assert core_repo.stash([(1, "{}"), (2, "{}"), (3, "{}")], 4) == [3]
+    assert [uid for uid, _ in core_repo.pending()] == [2, 3]
+    assert core_repo.get_offset() == 4
+
+
+def test_stash_rolls_back_on_error(
+    core_repo: CoreRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(next_offset: int) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(core_repo, "set_offset", fail)
+    with pytest.raises(sqlite3.OperationalError):
+        core_repo.stash([(1, "{}")], 2)
+    monkeypatch.undo()
+    assert core_repo.pending() == []
+    assert core_repo.get_offset() is None
+
+
+def test_prune_processed(tmp_path: Path, core_repo: CoreRepository) -> None:
+    core_repo.mark_processed(1)
+    core_repo.mark_processed(2)
+    other = db.connect(tmp_path / "core.db")
+    other.execute(
+        "UPDATE processed_updates SET processed_at = '2000-01-01T00:00:00Z' WHERE update_id = 1"
+    )
+    other.close()
+    assert core_repo.prune_processed(keep_days=7) == 1
+    assert not core_repo.is_processed(1)
+    assert core_repo.is_processed(2)

@@ -1,6 +1,8 @@
 """core.db access: Telegram polling offset and processed update ids."""
 
 import sqlite3
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from bridge.storage.db import MIGRATIONS_DIR, open_db
@@ -18,6 +20,42 @@ class CoreRepository:
 
     def close(self) -> None:
         self._conn.close()
+
+    @contextmanager
+    def _tx(self) -> Iterator[None]:
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        self._conn.execute("COMMIT")
+
+    def stash(self, updates: Sequence[tuple[int, str]], next_offset: int) -> list[int]:
+        """Store new updates and advance the offset atomically; returns ids that were new."""
+        fresh: list[int] = []
+        with self._tx():
+            for update_id, payload in updates:
+                if self.is_processed(update_id):
+                    continue
+                cur = self._conn.execute(
+                    "INSERT OR IGNORE INTO inbox (update_id, payload) VALUES (?, ?)",
+                    (update_id, payload),
+                )
+                if cur.rowcount == 1:
+                    fresh.append(update_id)
+            self.set_offset(next_offset)
+        return fresh
+
+    def pending(self) -> list[tuple[int, str]]:
+        rows = self._conn.execute("SELECT update_id, payload FROM inbox ORDER BY update_id")
+        return [(int(r[0]), str(r[1])) for r in rows]
+
+    def complete(self, update_id: int) -> bool:
+        """Move the update from inbox to processed_updates; False when it was already done."""
+        with self._tx():
+            self._conn.execute("DELETE FROM inbox WHERE update_id = ?", (update_id,))
+            return self.mark_processed(update_id)
 
     def get_offset(self) -> int | None:
         row = self._conn.execute("SELECT next_offset FROM poll_state WHERE id = 1").fetchone()
@@ -42,3 +80,11 @@ class CoreRepository:
             "INSERT OR IGNORE INTO processed_updates (update_id) VALUES (?)", (update_id,)
         )
         return cur.rowcount == 1
+
+    def prune_processed(self, keep_days: int) -> int:
+        cur = self._conn.execute(
+            "DELETE FROM processed_updates WHERE processed_at < strftime('%Y-%m-%dT%H:%M:%fZ',"
+            " 'now', ?)",
+            (f"-{keep_days} days",),
+        )
+        return cur.rowcount
