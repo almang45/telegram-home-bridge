@@ -6,12 +6,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
 from bridge.core import model as model_mod
 from bridge.core.model import (
     CALL_TIMEOUT_S,
     WORST_CASE_S,
+    ClaudeCliModelClient,
     Image,
     MaxTokensError,
     ModelAPIError,
@@ -276,3 +277,19 @@ async def test_no_group_kill_after_a_normal_exit(
     monkeypatch.setattr(model_mod, "_kill_group", lambda proc: kills.append(proc.pid))
     await _complete(fake_cli(tmp_path, result({"name": "rice", "kcal": 1})))
     assert kills == []
+
+
+async def test_relative_home_gives_absolute_cli_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli = fake_cli(tmp_path, result({"name": "rice", "kcal": 1}))
+    monkeypatch.chdir(tmp_path)
+    cli = FakeCli(
+        ClaudeCliModelClient(cli.client._executable, SecretStr(TOKEN), Path("data/rel")),
+        cli.record_file,
+    )
+    await _complete(cli)
+    env: dict[str, str] = cli.record()["env"]
+    for key in ("HOME", "CLAUDE_CONFIG_DIR", "TMPDIR"):
+        assert Path(env[key]).is_absolute(), key
+    assert env["CLAUDE_CONFIG_DIR"] == str((tmp_path / "data" / "rel").resolve())

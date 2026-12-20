@@ -123,10 +123,11 @@ class ClaudeCliModelClient:
     def __init__(self, executable: Path, token: SecretStr, home: Path) -> None:
         self._executable = executable
         self._token = token
-        self._home = home
-        self._workdir = home / "work"
-        self._tmpdir = home / "tmp"
-        for path in (home, self._workdir, self._tmpdir):
+        # Absolute: the CLI runs with cwd=work, so a relative BRIDGE_DATA_DIR would point elsewhere.
+        self._home = home.resolve()
+        self._workdir = self._home / "work"
+        self._tmpdir = self._home / "tmp"
+        for path in (self._home, self._workdir, self._tmpdir):
             path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     async def complete[T: BaseModel](
