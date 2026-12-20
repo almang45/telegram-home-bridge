@@ -19,6 +19,8 @@ SUPPORTED_INTENTS = (LOG_MEAL,)
 TOTAL_TOLERANCE_KCAL = 25.0
 TOTAL_TOLERANCE_RATIO = 0.1
 MAX_NAME_CHARS = 60
+# Shown for an item whose name was only control or blank characters; its kcal still count.
+UNNAMED_ITEM = "(tanpa nama)"
 MAX_ASSUMPTIONS = 4
 MAX_ASSUMPTION_CHARS = 120
 
@@ -187,7 +189,7 @@ def decide(est: MealEstimate, min_confidence: float) -> Decision:
         return Clarify(est.clarifying_question or ClarifyTopic.PORTION_SIZE)
     items = tuple(
         MealItem(
-            name=one_line(i.name, MAX_NAME_CHARS),
+            name=one_line(i.name, MAX_NAME_CHARS) or UNNAMED_ITEM,
             portion_g=i.portion_g,
             kcal=i.kcal,
             protein_g=i.protein_g,

@@ -10,6 +10,7 @@ from bridge.core.model import Image, SchemaMismatchError
 from bridge.handlers.calorie.estimate import (
     OUT_OF_SCOPE,
     SYSTEM_PROMPT,
+    UNNAMED_ITEM,
     Clarify,
     ClarifyTopic,
     MealDraft,
@@ -168,3 +169,11 @@ def test_configured_intents(tmp_path: Path) -> None:
     assert configured_intents(config.groups[0]) == ("log_meal",)
     with pytest.raises(ConfigError, match="unsupported"):
         configured_intents(config.groups[1])
+
+
+def test_blank_item_name_gets_a_placeholder() -> None:
+    est = SCHEMA.model_validate(payload(items=[item("\n\u200b\x00 \t")], total_kcal=260))
+    draft = decide(est, 0.5)
+    assert isinstance(draft, MealDraft)
+    assert draft.items[0].name == UNNAMED_ITEM
+    assert draft.total_kcal == 260
