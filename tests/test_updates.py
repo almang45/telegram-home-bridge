@@ -23,11 +23,11 @@ def test_photo_keeps_every_size_caption_and_album() -> None:
     [sizes] = inc.photos
     assert [s.file_id for s in sizes] == ["small3", "mid3", "big3"]
     assert (sizes[-1].width, sizes[-1].height, sizes[-1].file_size) == (2560, 1920, 900_000)
-    assert (inc.text, inc.media_group_id, inc.user_name, inc.document) == (
+    assert (inc.text, inc.media_group_id, inc.user_name, inc.documents) == (
         "1 piring",
         "g",
         "u",
-        None,
+        (),
     )
 
 
@@ -35,7 +35,7 @@ def test_document_is_kept() -> None:
     doc = {"file_id": "d1", "mime_type": "application/pdf", "file_size": 10}
     inc = from_update(make_update(3, text=None, document=doc))
     assert inc is not None
-    assert inc.document == Document("d1", "application/pdf", 10)
+    assert inc.documents == (Document("d1", "application/pdf", 10),)
     assert inc.photos == ()
 
 

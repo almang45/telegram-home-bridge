@@ -19,8 +19,9 @@ MAX_PIXELS = 40_000_000
 ALLOWED_MIME_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 _DECODERS = ("JPEG", "PNG", "WEBP")
 JPEG_QUALITY = 85
-# Leaves the model client's worst case (226.5 s) inside the 270 s message timeout.
-DOWNLOAD_BUDGET_S = 30.0
+# Download and decode of all photos together; leaves the model client's worst case (226.5 s)
+# inside the 270 s message timeout.
+PHOTO_BUDGET_S = 30.0
 
 # Pillow's own guard as a second line: it raises past twice this many pixels.
 PILImage.MAX_IMAGE_PIXELS = MAX_PIXELS
@@ -64,6 +65,9 @@ def preprocess(data: bytes, max_side: int) -> Image:
         with PILImage.open(BytesIO(data), formats=_DECODERS) as img:
             if img.width * img.height > MAX_PIXELS:
                 raise PhotoError("too_large")
+            if img.format == "JPEG":
+                # Lets libjpeg decode at a reduced scale instead of full size, then shrink.
+                img.draft("RGB", (max_side, max_side))
             # Apply the orientation tag before it is stripped, so the model sees it upright.
             upright = ImageOps.exif_transpose(img).convert("RGB")
         upright.thumbnail((max_side, max_side))
@@ -79,8 +83,7 @@ def preprocess(data: bytes, max_side: int) -> Image:
 
 def _file_ids(message: Incoming, max_side: int) -> list[str]:
     ids = [choose_size(sizes, max_side).file_id for sizes in message.photos if sizes]
-    doc = message.document
-    if doc is not None:
+    for doc in message.documents:
         if doc.mime_type not in ALLOWED_MIME_TYPES:
             raise PhotoError("not_image")
         if doc.file_size is not None and doc.file_size > MAX_PHOTO_BYTES:
@@ -92,13 +95,16 @@ def _file_ids(message: Incoming, max_side: int) -> list[str]:
 async def fetch(files: FileSource, message: Incoming, max_side: int) -> Photos:
     """Every photo of the message (or album) ready for the model; raises PhotoError."""
     file_ids = _file_ids(message, max_side)
+    images: list[Image] = []
     try:
-        async with asyncio.timeout(DOWNLOAD_BUDGET_S):
-            blobs = [await files.download(fid, MAX_PHOTO_BYTES) for fid in file_ids]
+        async with asyncio.timeout(PHOTO_BUDGET_S):
+            for fid in file_ids:
+                blob = await files.download(fid, MAX_PHOTO_BYTES)
+                # Decoding is CPU-bound; a thread keeps other chats' queues moving meanwhile.
+                # shortcut: a decode still running at the deadline finishes in its thread.
+                images.append(await asyncio.to_thread(preprocess, blob, max_side))
     except FileTooLargeError as exc:
         raise PhotoError("too_large") from exc
     except (DownloadError, TimeoutError) as exc:
         raise PhotoError("download_failed") from exc
-    # Decoding is CPU-bound; a thread keeps other chats' queues moving meanwhile.
-    images = [await asyncio.to_thread(preprocess, blob, max_side) for blob in blobs]
     return Photos(tuple(images), file_ids[0] if file_ids else None)

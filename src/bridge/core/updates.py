@@ -40,7 +40,8 @@ class Incoming:
     text: str | None = None
     # One entry per photo (several for a merged album), each with its sizes smallest first.
     photos: tuple[tuple[PhotoSize, ...], ...] = ()
-    document: Document | None = None
+    # Files sent as documents (several for a merged album).
+    documents: tuple[Document, ...] = ()
     media_group_id: str | None = None
     user_name: str | None = None
     callback_id: str | None = None
@@ -90,7 +91,7 @@ def from_update(update: Update) -> Incoming | None:
         message_id=message.message_id,
         text=message.text or message.caption,
         photos=(_sizes(message.photo),) if message.photo else (),
-        document=_document(message),
+        documents=_documents(message),
         media_group_id=message.media_group_id,
         user_name=message.from_user.first_name if message.from_user else None,
         sent_at=message.date,
@@ -101,9 +102,9 @@ def _sizes(photo: Sequence[TgPhotoSize]) -> tuple[PhotoSize, ...]:
     return tuple(PhotoSize(p.file_id, p.width, p.height, p.file_size) for p in photo)
 
 
-def _document(message: Message) -> Document | None:
+def _documents(message: Message) -> tuple[Document, ...]:
     doc = message.document
-    return None if doc is None else Document(doc.file_id, doc.mime_type, doc.file_size)
+    return () if doc is None else (Document(doc.file_id, doc.mime_type, doc.file_size),)
 
 
 def _thread_id(thread_id: int | None, is_topic: bool | None) -> int | None:

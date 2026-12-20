@@ -1,12 +1,14 @@
 import asyncio
 import contextvars
 import sys
+import time
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import pytest
 from PIL import Image as PILImage
+from PIL import JpegImagePlugin
 
 from bridge.core.updates import Document, Incoming, PhotoSize
 from bridge.handlers.calorie import photos
@@ -45,8 +47,12 @@ def jpeg(width: int = 64, height: int = 48, exif: bool = False) -> bytes:
 
 
 def message(*sizes: tuple[PhotoSize, ...], document: Document | None = None) -> Incoming:
+    return messages(*sizes, documents=() if document is None else (document,))
+
+
+def messages(*sizes: tuple[PhotoSize, ...], documents: tuple[Document, ...] = ()) -> Incoming:
     return Incoming(
-        1, "message", GROUP_A, "supergroup", None, 1, 10, photos=sizes, document=document
+        1, "message", GROUP_A, "supergroup", None, 1, 10, photos=sizes, documents=documents
     )
 
 
@@ -183,7 +189,7 @@ async def test_fetch_maps_oversized_download(monkeypatch: pytest.MonkeyPatch) ->
 
 
 async def test_fetch_gives_up_after_the_download_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(photos, "DOWNLOAD_BUDGET_S", 0.01)
+    monkeypatch.setattr(photos, "PHOTO_BUDGET_S", 0.01)
 
     class Slow(FakeTelegram):
         async def download(self, file_id: str, max_bytes: int) -> bytes:
@@ -193,3 +199,42 @@ async def test_fetch_gives_up_after_the_download_budget(monkeypatch: pytest.Monk
     with pytest.raises(PhotoError) as err:
         await fetch(Slow(), message(SIZES), 1568)
     assert err.value.reason == "download_failed"
+
+
+async def test_fetch_album_of_documents_sends_every_image() -> None:
+    tg = FakeTelegram()
+    tg.files = {"d1": jpeg(), "d2": jpeg()}
+    docs = (Document("d1", "image/jpeg", 100), Document("d2", "image/png", 100))
+    got = await fetch(tg, messages(documents=docs), 1568)
+    assert tg.downloads == ["d1", "d2"]
+    assert len(got.images) == 2
+
+
+async def test_decode_counts_against_the_photo_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(photos, "PHOTO_BUDGET_S", 0.05)
+
+    def slow(data: bytes, max_side: int) -> Any:
+        time.sleep(0.2)
+        raise AssertionError("budget should have expired first")
+
+    monkeypatch.setattr(photos, "preprocess", slow)
+    tg = FakeTelegram()
+    tg.files = {"m": jpeg()}
+    with pytest.raises(PhotoError) as err:
+        await fetch(tg, message((PhotoSize("m", 10, 10, None),)), 1568)
+    assert err.value.reason == "download_failed"
+
+
+def test_jpeg_is_decoded_at_reduced_scale(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, tuple[int, int]]] = []
+    real = JpegImagePlugin.JpegImageFile.draft
+
+    def spy(self: Any, mode: str, size: tuple[int, int]) -> Any:
+        calls.append((mode, size))
+        return real(self, mode, size)
+
+    monkeypatch.setattr(JpegImagePlugin.JpegImageFile, "draft", spy)
+    out = preprocess(jpeg(4000, 3000), 1000)
+    assert calls == [("RGB", (1000, 1000))]
+    with PILImage.open(BytesIO(out.data)) as img:
+        assert max(img.size) == 1000

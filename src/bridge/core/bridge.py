@@ -27,7 +27,8 @@ RATE_TEXT = "You're sending messages faster than I can handle. I'll ignore new o
 DAILY_TEXT = "This group reached today's limit for AI requests. I'll be back tomorrow."
 _GROUP_CHATS = frozenset({"group", "supergroup"})
 # Telegram sends album parts as separate updates within milliseconds of each other, sometimes
-# split across two getUpdates responses; an album closes this long after its last part.
+# split across two getUpdates responses; once its worker picks it up, an album closes this long
+# after its last part.
 ALBUM_WINDOW_S = 1.5
 ALBUM_MAX_PARTS = 10  # the Bot API's media group limit
 
@@ -35,27 +36,43 @@ AlbumKey = tuple[int, int | None, str]
 
 
 class _Album:
-    """Parts of one media group, handled as a single message once no part arrived for a while."""
+    """Parts of one media group, handled as a single message once no part arrived for a while.
+
+    The window only runs once the worker picks the album up: while it waits in a full queue or
+    behind a long model call (live or on replay), every later part still joins it.
+    """
 
     def __init__(self, first: Incoming, on_close: Callable[["_Album"], None]) -> None:
         self.parts = [first]
         self.closed = asyncio.Event()
         self._on_close = on_close
-        self._timer = asyncio.get_running_loop().call_later(ALBUM_WINDOW_S, self._close)
+        self._timer: asyncio.TimerHandle | None = None
 
     def add(self, part: Incoming) -> bool:
         """Join the album; False once it closed, so the part becomes a message of its own."""
         if self.closed.is_set():
             return False
         self.parts.append(part)
-        self._timer.cancel()
         if len(self.parts) >= ALBUM_MAX_PARTS:
             self._close()
-        else:
-            self._timer = asyncio.get_running_loop().call_later(ALBUM_WINDOW_S, self._close)
+        elif self._timer is not None:
+            self._restart()
         return True
 
+    async def wait(self) -> None:
+        """Called by the worker: start the window and return once the album closed."""
+        if not self.closed.is_set():
+            self._restart()
+        await self.closed.wait()
+
+    def _restart(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = asyncio.get_running_loop().call_later(ALBUM_WINDOW_S, self._close)
+
     def _close(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
         if not self.closed.is_set():
             self.closed.set()
             self._on_close(self)
@@ -67,6 +84,7 @@ class _Album:
             first,
             text=next((p.text for p in self.parts if p.text), None),
             photos=tuple(photo for p in self.parts for photo in p.photos),
+            documents=tuple(doc for p in self.parts for doc in p.documents),
         )
 
 
@@ -102,6 +120,8 @@ class Bridge:
         self._queues: dict[tuple[int, int | None], asyncio.Queue[_Job]] = {}
         self._workers: dict[tuple[int, int | None], asyncio.Task[None]] = {}
         self._albums: dict[AlbumKey, _Album] = {}
+        # Albums whose first part was rate limited: later parts are dropped, not handled alone.
+        self._rejected_albums: dict[AlbumKey, asyncio.TimerHandle] = {}
         self._draining = False
 
     async def receive(self, updates: Sequence[Update], next_offset: int) -> None:
@@ -163,8 +183,15 @@ class Bridge:
             # update is completed together when the album is handled.
             log.info("update.album_part", extra={"parts": len(open_album.parts)})
             return
+        if album_key is not None and album_key in self._rejected_albums:
+            log.warning("update.rate_limited", extra={"album_part": True})
+            self._reject_album(album_key)
+            self._complete(incoming.update_id)
+            return
         # Backlog was sent at a normal pace and queued up while we were down: never drop it.
         if not backlog and not await self._within_rate(incoming, incoming.user_id):
+            if album_key is not None:
+                self._reject_album(album_key)
             return
         queue = self._queue_for(incoming.queue_key)
         if queue.full():
@@ -221,6 +248,15 @@ class Bridge:
             extra={**ids, "action": "set chat_id to new_chat_id in groups.yaml and restart"},
         )
 
+    def _reject_album(self, key: AlbumKey) -> None:
+        # Each dropped part extends the window, like a part joining an open album.
+        old = self._rejected_albums.get(key)
+        if old is not None:
+            old.cancel()
+        self._rejected_albums[key] = asyncio.get_running_loop().call_later(
+            ALBUM_WINDOW_S, self._rejected_albums.pop, key, None
+        )
+
     def _forget_album(self, key: AlbumKey) -> Callable[[_Album], None]:
         def forget(album: _Album) -> None:
             if self._albums.get(key) is album:
@@ -262,7 +298,7 @@ class Bridge:
         inc, route, parts = job.incoming, job.route, [job.incoming]
         if job.album is not None:
             # Queued in order with its first part; waits here so later parts can still join.
-            await job.album.closed.wait()
+            await job.album.wait()
             inc, parts = job.album.merged(), job.album.parts
         started = time.monotonic()
         try:

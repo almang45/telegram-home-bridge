@@ -596,3 +596,66 @@ async def test_unfinished_album_replays_as_one_message(
     await asyncio.wait_for(env.bridge.join(), timeout=2)
     assert env.tg.texts() == ["photos=2 text=c"]
     assert core_repo.pending() == []
+
+
+async def _album_behind_a_busy_worker(env: Env, intake: Any) -> GateHandler:
+    handler = gate(env, GROUP_A)
+    task = asyncio.create_task(intake)
+    # Far past the album window while intake waits for queue room behind a running job.
+    await asyncio.sleep(0.2)
+    handler.release.set()
+    await asyncio.wait_for(task, timeout=2)
+    await asyncio.wait_for(env.bridge.join(), timeout=2)
+    return handler
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_stays_whole_under_backpressure(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")], limits={"queue_size": 1})
+    await env.bridge.receive([make_update(1, text="x")], 2)
+    await asyncio.sleep(0.01)  # the worker takes "x" and blocks on it
+    await env.bridge.receive([make_update(2, text="y")], 3)  # fills the queue
+    parts = [album_part(3, caption="alb"), album_part(4), album_part(5)]
+    handler = await _album_behind_a_busy_worker(env, env.bridge.receive(parts, 6))
+    assert handler.started == ["x", "y", "alb"]
+    assert env.tg.texts() == ["x", "y", "photo received"]
+    assert all(core_repo.is_processed(i) for i in range(1, 6))
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_stays_whole_on_replay_behind_a_busy_worker(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    updates = [
+        make_update(1, text="x"),
+        make_update(2, text="y"),
+        album_part(3, caption="alb"),
+        album_part(4),
+        album_part(5),
+    ]
+    core_repo.stash([(u.update_id, json.dumps(u.to_dict())) for u in updates], 6)
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")], limits={"queue_size": 1})
+    handler = await _album_behind_a_busy_worker(env, env.bridge.replay_pending())
+    assert handler.started == ["x", "y", "alb"]
+    assert env.tg.texts() == ["x", "y", "photo received"]
+    assert core_repo.pending() == []
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_rate_limited_album_drops_its_later_parts(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(
+        tmp_path,
+        core_repo,
+        [group("a", GROUP_A, "count")],
+        limits={"user_burst": 1, "user_per_minute": 0.001},
+    )
+    await env.feed(make_update(1, text="t"))
+    await env.feed(album_part(2), album_part(3), album_part(4))
+    assert env.tg.texts() == ["photos=0 text=t", bridge_mod.RATE_TEXT]
+    assert all(core_repo.is_processed(i) for i in range(1, 5))
+    await asyncio.sleep(0.1)  # window over: the marker is gone
+    assert env.bridge._rejected_albums == {}
