@@ -198,7 +198,7 @@ async def test_fetch_gives_up_after_the_download_budget(monkeypatch: pytest.Monk
 
     with pytest.raises(PhotoError) as err:
         await fetch(Slow(), message(SIZES), 1568)
-    assert err.value.reason == "download_failed"
+    assert err.value.reason == "too_slow"
 
 
 async def test_fetch_album_of_documents_sends_every_image() -> None:
@@ -222,7 +222,7 @@ async def test_decode_counts_against_the_photo_budget(monkeypatch: pytest.Monkey
     tg.files = {"m": jpeg()}
     with pytest.raises(PhotoError) as err:
         await fetch(tg, message((PhotoSize("m", 10, 10, None),)), 1568)
-    assert err.value.reason == "download_failed"
+    assert err.value.reason == "too_slow"
 
 
 def test_jpeg_is_decoded_at_reduced_scale(monkeypatch: pytest.MonkeyPatch) -> None:

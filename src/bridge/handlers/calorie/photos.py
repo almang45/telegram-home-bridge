@@ -23,7 +23,7 @@ JPEG_QUALITY = 85
 # Pillow's own guard as a second line: it raises past twice this many pixels.
 PILImage.MAX_IMAGE_PIXELS = MAX_PIXELS
 
-RejectReason = Literal["not_image", "too_large", "unreadable", "download_failed"]
+RejectReason = Literal["not_image", "too_large", "unreadable", "download_failed", "too_slow"]
 
 
 class PhotoError(Exception):
@@ -102,6 +102,9 @@ async def fetch(files: FileSource, message: Incoming, max_side: int) -> Photos:
                 images.append(await asyncio.to_thread(preprocess, blob, max_side))
     except FileTooLargeError as exc:
         raise PhotoError("too_large") from exc
-    except (DownloadError, TimeoutError) as exc:
+    except DownloadError as exc:
         raise PhotoError("download_failed") from exc
+    except TimeoutError as exc:
+        # Slow download or slow decode alike: the photos did not fit the budget.
+        raise PhotoError("too_slow") from exc
     return Photos(tuple(images), file_ids[0] if file_ids else None)
