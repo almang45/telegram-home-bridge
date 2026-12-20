@@ -1,7 +1,16 @@
 # Copy to config/groups.yaml (git-ignored) and replace with real ids.
 # All ids below are fictitious. Validated at start; any error stops the bridge (exit 78).
+# Chats not listed here are ignored, and the bot leaves any group it is added to that is not listed.
 default_model: claude-sonnet-5-5   # per-group `model` overrides it
-admin_user_ids: []                 # users allowed to talk to the bot in private chats
+admin_user_ids: []                 # only these users may use the bot in a private chat; a private
+                                   # chat also needs its own group entry (chat_id = the user's id)
+limits:                            # all optional; defaults shown
+  queue_size: 20                   # pending messages per chat/topic before replying "busy"
+  message_timeout_s: 120           # per-message handler timeout
+  user_burst: 5                    # per-user token bucket size
+  user_per_minute: 6               # per-user refill rate
+  daily_model_calls: 200           # per group, resets at midnight in the group's tz
+  shutdown_grace_s: 8              # drain time on SIGTERM; keep below the container stop timeout
 groups:
   - name: family-test
     chat_id: -1000000000001

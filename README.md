@@ -16,8 +16,23 @@ Telegram ──> bridge (router: chat_id -> handler) ──> handlers/ (calorie,
 - Runs as a rootless Podman Quadlet container (amd64 SteamOS, arm64 Raspberry Pi), read-only root
   filesystem, state only in `/data`.
 
-Status: M1 in progress. The entrypoint validates config, migrates `core.db` and waits for SIGTERM;
-Telegram polling and routing follow in the next PR.
+Status: M1 (bridge core). Long polling, allowlist, per-chat queues and the `echo` handler work;
+the calorie (M2) and inventory (M5) handlers do not exist yet.
+
+### Message flow
+
+1. `getUpdates` long polling (no webhook, no inbound port), limited to `message`, `edited_message`,
+   `callback_query`. Each batch is written to the `core.db` inbox together with the next offset,
+   so a crash never loses an update Telegram has already let go of.
+2. Allowlist: unknown chats are dropped (the bot leaves unknown groups), unknown users and private
+   chats from non-admins are dropped, all logged at WARNING without replying.
+3. Per-user token bucket, then one serial queue per `(chat_id, thread_id)`; chats run in parallel.
+4. The handler runs with a timeout; a daily model-call cap per group is enforced before the API.
+5. The update is marked processed *before* the reply is sent: a crash costs at most one reply,
+   never a duplicate. Unfinished inbox entries are replayed in order on the next start.
+
+On SIGTERM the bridge stops polling, drains the queues for `limits.shutdown_grace_s`, then closes
+the database. Exit codes: 0 clean stop, 78 bad config or rejected bot token, 1 runtime error.
 
 ## Local development
 
@@ -31,7 +46,8 @@ make run                    # BRIDGE_DATA_DIR=./data
 make build                  # container image via podman (CONTAINER=docker to override)
 ```
 
-Run the image the way production does:
+Run the image the way production does (`--read-only` keeps a tmpfs on `/tmp` for the heartbeat;
+`podman healthcheck run <name>` fails once polling stalls):
 
 ```sh
 podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
@@ -50,6 +66,8 @@ data dir, known `tz`); any error is logged with the offending field and the proc
 | `BRIDGE_CONFIG_FILE` | `config/groups.yaml` | Routing config, relative to the working directory |
 | `TELEGRAM_BOT_TOKEN` | – | Bot token from BotFather (required) |
 | `ANTHROPIC_API_KEY` | – | Anthropic Messages API key (required) |
+| `BRIDGE_HEARTBEAT_FILE` | `/tmp/bridge-heartbeat` | Touched every poll cycle; read by the healthcheck |
+| `BRIDGE_HEARTBEAT_MAX_AGE_S` | `90` | Healthcheck fails when the heartbeat is older |
 
 Secrets come from Podman secrets or the environment; never commit them.
 
