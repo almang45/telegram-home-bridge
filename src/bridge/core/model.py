@@ -129,6 +129,9 @@ class ClaudeCliModelClient:
         self._tmpdir = self._home / "tmp"
         for path in (self._home, self._workdir, self._tmpdir):
             path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # One CLI at a time: concurrent runs would share CLAUDE_CONFIG_DIR (.claude.json writes).
+        # The wait counts against the caller's message timeout, not CALL_TIMEOUT_S.
+        self._one_at_a_time = asyncio.Lock()
 
     async def complete[T: BaseModel](
         self,
@@ -141,9 +144,10 @@ class ClaudeCliModelClient:
     ) -> T:
         started = time.monotonic()
         try:
-            exit_code, run = await self._run(
-                self.argv(model, system, schema), _stdin_message(prompt, images)
-            )
+            async with self._one_at_a_time:
+                exit_code, run = await self._run(
+                    self.argv(model, system, schema), _stdin_message(prompt, images)
+                )
             value = _validated(schema, exit_code, run)
         except ModelError as exc:
             log.error(

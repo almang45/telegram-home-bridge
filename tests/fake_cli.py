@@ -19,6 +19,8 @@ if {spawn_child}:
     child = subprocess.Popen(["sleep", "300"])
     record["child_pid"] = child.pid
 record["pid"] = os.getpid()
+with open({record!r} + ".spans", "a") as f:
+    f.write(f"start {{time.monotonic()}}\\n")
 def save():
     with open({record!r} + ".tmp", "w") as f:
         json.dump(record, f)
@@ -30,6 +32,8 @@ sys.stderr.write("stderr " + os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "") + "\\
 sys.stdout.write({stdout!r})
 sys.stdout.flush()
 time.sleep({sleep_s})
+with open({record!r} + ".spans", "a") as f:
+    f.write(f"end {{time.monotonic()}}\\n")
 sys.exit({exit_code})
 """
 
@@ -38,6 +42,10 @@ sys.exit({exit_code})
 class FakeCli:
     client: ClaudeCliModelClient
     record_file: Path
+
+    def spans(self) -> list[tuple[str, float]]:
+        lines = Path(f"{self.record_file}.spans").read_text(encoding="utf-8").split()
+        return [(lines[i], float(lines[i + 1])) for i in range(0, len(lines), 2)]
 
     def record(self) -> dict[str, Any]:
         data: dict[str, Any] = json.loads(self.record_file.read_text(encoding="utf-8"))

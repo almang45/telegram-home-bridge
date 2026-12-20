@@ -293,3 +293,9 @@ async def test_relative_home_gives_absolute_cli_paths(
     for key in ("HOME", "CLAUDE_CONFIG_DIR", "TMPDIR"):
         assert Path(env[key]).is_absolute(), key
     assert env["CLAUDE_CONFIG_DIR"] == str((tmp_path / "data" / "rel").resolve())
+
+
+async def test_concurrent_calls_run_one_after_the_other(tmp_path: Path) -> None:
+    cli = fake_cli(tmp_path, result({"name": "rice", "kcal": 1}), sleep_s=0.2)
+    await asyncio.gather(_complete(cli), _complete(cli))
+    assert [kind for kind, _ in cli.spans()] == ["start", "end", "start", "end"]
