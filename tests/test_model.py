@@ -9,6 +9,7 @@ import pytest
 from pydantic import BaseModel, SecretStr
 
 from bridge.core import model as model_mod
+from bridge.core.logging import JsonFormatter
 from bridge.core.model import (
     CALL_TIMEOUT_S,
     WORST_CASE_S,
@@ -270,15 +271,6 @@ def test_worst_case_budget_is_the_hard_call_timeout() -> None:
     assert WORST_CASE_S == 205
 
 
-async def test_no_group_kill_after_a_normal_exit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    kills: list[int] = []
-    monkeypatch.setattr(model_mod, "_kill_group", lambda proc: kills.append(proc.pid))
-    await _complete(fake_cli(tmp_path, result({"name": "rice", "kcal": 1})))
-    assert kills == []
-
-
 async def test_relative_home_gives_absolute_cli_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -299,3 +291,35 @@ async def test_concurrent_calls_run_one_after_the_other(tmp_path: Path) -> None:
     cli = fake_cli(tmp_path, result({"name": "rice", "kcal": 1}), sleep_s=0.2)
     await asyncio.gather(_complete(cli), _complete(cli))
     assert [kind for kind, _ in cli.spans()] == ["start", "end", "start", "end"]
+
+
+async def test_stderr_logged_redacted_only_without_a_result(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    with pytest.raises(ModelAPIError) as exc:
+        await _complete(fake_cli(tmp_path, raw="", exit_code=2))
+    record = next(r for r in caplog.records if r.getMessage() == "model.cli_no_result")
+    assert record.stderr == "stderr [REDACTED]\n"  # type: ignore[attr-defined]
+    assert record.exit_code == 2  # type: ignore[attr-defined]
+    assert TOKEN not in JsonFormatter(secrets=[TOKEN]).format(record)
+    assert TOKEN not in caplog.text
+    assert "stderr" not in str(exc.value)
+
+
+async def test_stderr_not_logged_when_a_result_exists(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    await _complete(fake_cli(tmp_path, result({"name": "rice", "kcal": 1})))
+    assert "model.cli_no_result" not in caplog.text
+    assert "stderr" not in caplog.text
+
+
+async def test_no_group_kill_after_a_normal_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kills: list[int] = []
+    monkeypatch.setattr(model_mod, "_kill_group", lambda proc: kills.append(proc.pid))
+    await _complete(fake_cli(tmp_path, result({"name": "rice", "kcal": 1})))
+    assert kills == []

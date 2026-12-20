@@ -14,7 +14,7 @@ import os
 import signal
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -38,6 +38,8 @@ WORST_CASE_S = CALL_TIMEOUT_S + KILL_REAP_S
 PHOTO_BUDGET_S = 30.0
 # stream-json without --replay-user-messages never echoes the images; a few KiB is normal.
 MAX_STDOUT_BYTES = 1 << 20
+# Kept only to log why the CLI gave no result (e.g. a bad flag after an upgrade).
+MAX_STDERR_BYTES = 4096
 
 _AUTH_STATUSES = frozenset({401, 403})
 _RATE_LIMIT_STATUS = 429
@@ -117,6 +119,7 @@ class _Run:
     result: _CliResult | None
     error_codes: frozenset[str]
     rate_limited: bool
+    stderr: bytes = b""
 
 
 class ClaudeCliModelClient:
@@ -147,6 +150,12 @@ class ClaudeCliModelClient:
             async with self._one_at_a_time:
                 exit_code, run = await self._run(
                     self.argv(model, system, schema), _stdin_message(prompt, images)
+                )
+            if run.result is None:
+                # Only here: without a result line stderr is the sole clue. Never in the exception.
+                log.warning(
+                    "model.cli_no_result",
+                    extra={"exit_code": exit_code, "stderr": self._redacted(run.stderr)},
                 )
             value = _validated(schema, exit_code, run)
         except ModelError as exc:
@@ -206,14 +215,18 @@ class ClaudeCliModelClient:
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
         }
 
+    def _redacted(self, data: bytes) -> str:
+        # The JSON log formatter redacts too; this also covers handlers without it.
+        text = data.decode("utf-8", errors="replace")
+        return text.replace(self._token.get_secret_value(), "[REDACTED]")
+
     async def _run(self, argv: list[str], stdin: bytes) -> tuple[int, _Run]:
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                # Never read: it may carry request details and is not logged anyway.
-                stderr=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
                 cwd=self._workdir,
                 env=self.env(),
                 # Own process group, so a timeout or cancel kills the CLI and anything it spawned.
@@ -223,7 +236,9 @@ class ClaudeCliModelClient:
             raise ModelAPIError(f"cannot start claude CLI: {type(exc).__name__}") from None
         try:
             async with asyncio.timeout(CALL_TIMEOUT_S):
-                stdout, _ = await asyncio.gather(_read_capped(proc), _feed(proc, stdin))
+                stdout, stderr, _ = await asyncio.gather(
+                    _read_capped(proc), _read_head(proc), _feed(proc, stdin)
+                )
                 exit_code = await proc.wait()
         except TimeoutError:
             raise ModelTimeoutError(f"claude CLI exceeded {CALL_TIMEOUT_S:.0f} s") from None
@@ -231,7 +246,7 @@ class ClaudeCliModelClient:
             if proc.returncode is None:
                 _kill_group(proc)
                 await proc.wait()
-        return exit_code, _parse(stdout)
+        return exit_code, replace(_parse(stdout), stderr=stderr)
 
 
 async def _feed(proc: asyncio.subprocess.Process, data: bytes) -> None:
@@ -253,6 +268,15 @@ async def _read_capped(proc: asyncio.subprocess.Process) -> bytes:
         if len(out) > MAX_STDOUT_BYTES:
             raise SchemaMismatchError(f"claude CLI output exceeded {MAX_STDOUT_BYTES} bytes")
     return bytes(out)
+
+
+async def _read_head(proc: asyncio.subprocess.Process) -> bytes:
+    assert proc.stderr is not None  # noqa: S101 - stderr=PIPE above
+    head = await proc.stderr.read(MAX_STDERR_BYTES)
+    # Drain the rest so a chatty CLI never blocks on a full pipe.
+    while await proc.stderr.read(65536):
+        pass
+    return head
 
 
 def _kill_group(proc: asyncio.subprocess.Process) -> None:
