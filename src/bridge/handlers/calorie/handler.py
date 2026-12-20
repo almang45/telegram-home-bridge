@@ -477,6 +477,11 @@ class CalorieHandler:
             return []
         local = self._now().astimezone(ZoneInfo(self._deps.group.tz))
         day = local.date() if local.time() >= self._recap_at else local.date() - timedelta(days=1)
+        if not self._repo.any_recap_sent():
+            # First run: the group never expected a recap for a day before the bot had one.
+            self._repo.mark_recap_sent(day, self._now())
+            log.info("calorie.recap_seeded")
+            return []
         if self._repo.recap_sent(day):
             return []
         users = self._repo.users()

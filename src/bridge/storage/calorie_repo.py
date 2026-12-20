@@ -134,6 +134,9 @@ class CalorieRepository:
         row = self._conn.execute("SELECT 1 FROM recaps WHERE day = ?", (day.isoformat(),))
         return row.fetchone() is not None
 
+    def any_recap_sent(self) -> bool:
+        return self._conn.execute("SELECT 1 FROM recaps LIMIT 1").fetchone() is not None
+
     def mark_recap_sent(self, day: date, now: datetime) -> None:
         self._conn.execute(
             "INSERT OR IGNORE INTO recaps (day, sent_at) VALUES (?, ?)",

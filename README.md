@@ -119,8 +119,9 @@ gets a short reminder instead of an empty recap. No model call. The job checks e
 for the latest due day (today after `recap_at`, else yesterday) and records it in `recaps`
 once the message reached the chat: a machine that was off at recap time sends that recap once
 on its first check after start, a restart never sends it again, and a failed send is retried
-on the next check. Only the latest due day is caught up, so a first start before `recap_at`
-posts yesterday's recap.
+on the next check. Only the latest due day is caught up. On the very first check (no recap
+recorded yet) the latest due day is only marked as sent, so a fresh install never posts a recap
+for a day it was not running.
 
 ### Commands
 

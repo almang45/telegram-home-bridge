@@ -14,6 +14,7 @@ from bridge.core.updates import Incoming, Reply, from_update
 from bridge.handlers.base import HandlerDeps
 from bridge.handlers.calorie import handler as handler_mod
 from bridge.handlers.calorie.handler import CalorieHandler
+from bridge.storage.calorie_repo import CalorieRepository
 from bridge.storage.core_repo import CoreRepository
 from tests.fakes import ALICE, BOB, FakeTelegram, ScriptedModel, make_config, make_update
 from tests.fakes import REGISTRY as TEST_REGISTRY
@@ -51,7 +52,8 @@ async def log(
     only_reply(out, sent_as=5000 + update_id)
 
 
-def recap_env(tmp_path: Path, now: datetime = EVENING, **extra: Any) -> Env:
+def recap_env(tmp_path: Path, now: datetime = EVENING, *, seed: bool = True, **extra: Any) -> Env:
+    """seed: a recap already went out the day before, as on any day after the first run."""
     env = build_env(
         tmp_path,
         meal_payload(item(kcal=500)),
@@ -61,6 +63,8 @@ def recap_env(tmp_path: Path, now: datetime = EVENING, **extra: Any) -> Env:
         **extra,
     )
     env.clock.now = now.astimezone(UTC)
+    if seed:
+        env.repo.mark_recap_sent(EVENING.date() - timedelta(days=1), env.clock.now)
     return env
 
 
@@ -181,6 +185,17 @@ def test_recap_time_unquoted_in_yaml_is_rejected(tmp_path: Path) -> None:
         load_config(path, data_dir=tmp_path, handlers=TEST_REGISTRY.keys())
 
 
+async def test_first_run_marks_the_due_day_sent_instead_of_sending_it(tmp_path: Path) -> None:
+    env = recap_env(tmp_path, seed=False)
+    await log(env, 1)
+    assert await env.handler.recap() == []
+    assert env.repo.recap_sent(EVENING.date())
+    assert await env.handler.recap() == []
+    # The next due day goes out as usual.
+    env.clock.now = (EVENING + timedelta(days=1)).astimezone(UTC)
+    assert "Sen 21/12" in delivered(await env.handler.recap()).text
+
+
 async def test_recap_is_sent_once_by_the_scheduler_across_a_restart(
     tmp_path: Path, core_repo: CoreRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -188,6 +203,10 @@ async def test_recap_is_sent_once_by_the_scheduler_across_a_restart(
     monkeypatch.setattr(handler_mod, "AUTO_CONFIRM_EVERY", timedelta(hours=1))
     config = make_config(tmp_path, [cal_group(calorie={"recap_at": "21:00"})])
     [group] = config.groups
+    assert group.db is not None
+    seeded = CalorieRepository.open(group.db)
+    seeded.mark_recap_sent(EVENING.date() - timedelta(days=1), EVENING)
+    seeded.close()
 
     async def run_bridge(tg: FakeTelegram, ticks: int) -> None:
         deps = HandlerDeps(group, config, ScriptedModel(meal_payload()), tmp_path, tg)
