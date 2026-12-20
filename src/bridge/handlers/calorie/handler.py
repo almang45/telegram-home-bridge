@@ -309,8 +309,8 @@ class CalorieHandler:
         match decision:
             case OutOfScope():
                 return [Reply(render.OUT_OF_SCOPE_TEXT, reply_to)]
-            case Clarify(topic):
-                return [Reply(render.CLARIFY_TEXT[topic], reply_to)]
+            case Clarify():
+                return [Reply(render.CORRECT_CLARIFY_TEXT, reply_to)]
             case MealDraft():
                 fix = Correction(
                     items=decision.items,

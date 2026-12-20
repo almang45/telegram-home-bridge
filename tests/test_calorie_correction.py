@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from bridge.core.model import Image, ModelAPIError
 from bridge.core.updates import Edit, Incoming, Reply, from_update
 from bridge.handlers.calorie import render
-from bridge.handlers.calorie.estimate import CORRECTION_PROMPT, ClarifyTopic
+from bridge.handlers.calorie.estimate import CORRECTION_PROMPT
 from tests.fakes import ALICE, BOB, GROUP_A, ScriptedModel, make_update
 from tests.test_calorie_handler import (
     NOON_WIB,
@@ -117,7 +117,7 @@ async def test_cancelled_meal_is_not_corrected(tmp_path: Path) -> None:
         (meal_payload(item("HACKED"), intent="out_of_scope"), render.OUT_OF_SCOPE_TEXT),
         (
             meal_payload(confidence=0.1, clarifying_question="portion_size"),
-            render.CLARIFY_TEXT[ClarifyTopic.PORTION_SIZE],
+            render.CORRECT_CLARIFY_TEXT,
         ),
         (ModelAPIError("down"), render.ESTIMATE_FAILED_TEXT),
     ],
