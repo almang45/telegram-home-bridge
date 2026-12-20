@@ -1,0 +1,14 @@
+# Copy to config/groups.yaml (git-ignored) and replace with real ids.
+# All ids below are fictitious.
+groups:
+  - name: family-calories
+    chat_id: -1000000000001
+    handler: calorie
+    allowed_user_ids:
+      - 100000001
+      - 100000002
+  - name: pantry
+    chat_id: -1000000000002
+    handler: inventory
+    allowed_user_ids:
+      - 100000001
