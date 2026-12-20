@@ -245,3 +245,23 @@ def test_prompt_version_changes_with_the_prompt_template_and_schema(
     monkeypatch.setattr(eval_calorie, "estimate_schema", lambda intents: eval_calorie.RefItem)
     schema = eval_calorie.prompt_version()
     assert len({base, template, schema}) == 3
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize(
+    ("path", "ignored"),
+    [
+        ("eval/sample/manifest.yaml", False),
+        ("eval/README.md", False),
+        ("eval/sample/a.jpg", True),
+        ("eval/sample/results/x.json", True),
+        ("eval/mine/manifest.yaml", True),
+    ],
+)
+def test_only_the_eval_notes_and_sample_manifest_are_tracked(path: str, ignored: bool) -> None:
+    check = subprocess.run(  # noqa: S603
+        ["git", "check-ignore", "-q", "--no-index", path],  # noqa: S607
+        cwd=SAMPLE.parent.parent,
+        check=False,
+    )
+    assert check.returncode == (0 if ignored else 1)

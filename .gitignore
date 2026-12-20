@@ -11,7 +11,8 @@ data/
 /eval/*
 !/eval/README.md
 !/eval/sample/
-/eval/sample/results/
+/eval/sample/*
+!/eval/sample/manifest.yaml
 
 # Python
 __pycache__/
