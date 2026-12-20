@@ -50,8 +50,18 @@ class Env:
         await asyncio.wait_for(self.bridge.join(), timeout=2)
 
 
-def build(tmp_path: Path, repo: CoreRepository, groups: list[dict[str, Any]], **top: Any) -> Env:
+def build(
+    tmp_path: Path,
+    repo: CoreRepository,
+    groups: list[dict[str, Any]],
+    timeout_s: float | None = None,
+    **top: Any,
+) -> Env:
     config = make_config(tmp_path, groups, **top)
+    if timeout_s is not None:
+        # Below the model budget on purpose; model_copy skips the validator that forbids it.
+        limits = config.limits.model_copy(update={"message_timeout_s": timeout_s})
+        config = config.model_copy(update={"limits": limits})
     model = FakeModelClient()
     router = Router.build(config, TEST_REGISTRY, model, repo, tmp_path)
     tg = FakeTelegram()
@@ -268,9 +278,7 @@ async def test_groups_run_in_parallel(tmp_path: Path, core_repo: CoreRepository)
 
 
 async def test_timeout_cancels_and_replies(tmp_path: Path, core_repo: CoreRepository) -> None:
-    env = build(
-        tmp_path, core_repo, [group("a", GROUP_A, "gate")], limits={"message_timeout_s": 0.02}
-    )
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")], timeout_s=0.02)
     gate(env, GROUP_A).delays = {"ok": 0.0}
     await env.feed(make_update(1, text="stuck"), make_update(2, text="ok"))
     assert env.tg.texts() == [bridge_mod.TIMEOUT_TEXT, "ok"]

@@ -20,6 +20,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from bridge.core.model import WORST_CASE_S
 from bridge.storage.core_repo import CORE_DB
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
@@ -98,7 +99,9 @@ class Limits(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     queue_size: int = Field(default=20, ge=1)
-    message_timeout_s: float = Field(default=120, gt=0)
+    # Covers the model client's worst case (timeout x attempts + backoff), so a slow call is not
+    # cancelled after it was billed.
+    message_timeout_s: float = Field(default=180, ge=WORST_CASE_S)
     user_burst: int = Field(default=5, ge=1)
     user_per_minute: float = Field(default=6, gt=0)
     daily_model_calls: int = Field(default=200, ge=0)
