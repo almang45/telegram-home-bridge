@@ -90,7 +90,8 @@ A group with `handler: calorie` logs meals per person from a photo, an album or 
   person who sent the meal can press them; the message is edited afterwards so they are gone.
   Koreksi and Batal soft-delete the meal (send it again with the right portion to correct it).
   Meals nobody confirms are saved after `auto_confirm_after_min`; a meal whose reply never
-  reached the chat is dropped instead, and never counts in "Hari ini". A button only works on
+  reached the chat is dropped instead, and never counts in "Hari ini" (a replay after a crash
+  offers it again with fresh buttons). Auto-confirm only touches meals of the group's current chat. A button only works on
   the message it was sent with. On shutdown a running auto-confirm finishes and sends its edits.
 - Below `min_confidence` (or with no recognisable food) nothing is saved; the bot asks a fixed
   question about the portion, the dish or how it was cooked.

@@ -314,7 +314,7 @@ async def test_second_press_after_correct_keeps_the_correction_text(
     first = await env.handler.handle_callback(press(2, reply.buttons[1].data))
     assert first == [Notice(render.CORRECT_NOTICE), Edit(500, render.CORRECT_TEXT)]
     again = await env.handler.handle_callback(press(3, reply.buttons[1].data))
-    assert again == [Notice(render.ALREADY_DONE_TEXT)]
+    assert again == [Notice(render.ALREADY_DONE_TEXT), Edit(500, render.CORRECT_TEXT)]
 
 
 async def test_pending_header_shows_configured_timeout(make_env: Callable[..., Env]) -> None:
@@ -512,3 +512,47 @@ async def test_bridge_flow_with_album_and_buttons(
 
 def test_every_photo_rejection_has_a_reply() -> None:
     assert set(render.PHOTO_TEXT) == set(get_args(RejectReason))
+
+
+async def test_replay_revives_a_meal_dropped_as_unseen(make_env: Callable[..., Env]) -> None:
+    env = make_env(meal_payload(), calorie={"auto_confirm_after_min": 5})
+    await env.handler.handle_message(photo(1))  # crash: the reply never went out
+    env.clock.now += timedelta(minutes=6)
+    assert await env.handler.auto_confirm() == []  # dropped as unseen
+    assert (m := env.repo.meal_by_source(GROUP_A, 10)) is not None
+    assert m.status == "deleted"
+    again = only_reply(await env.handler.handle_message(photo(1)))
+    assert again.text.startswith(render.pending_header(5))
+    assert [b.label for b in again.buttons] == ["Simpan", "Koreksi", "Batal"]
+    assert len(env.model.calls) == 1
+    # Fresh again: the auto-confirm window starts from the replay, not the first save.
+    env.clock.now += timedelta(minutes=4)
+    assert await env.handler.auto_confirm() == []
+    out = await env.handler.handle_callback(press(2, again.buttons[0].data))
+    assert out[0] == Notice(render.SAVED_NOTICE)
+
+
+async def test_press_after_a_failed_cancel_edit_removes_the_buttons(
+    make_env: Callable[..., Env],
+) -> None:
+    env = make_env(meal_payload())
+    reply = only_reply(await env.handler.handle_message(photo(1)))
+    await env.handler.handle_callback(press(2, reply.buttons[2].data))  # its edit got lost
+    again = await env.handler.handle_callback(press(3, reply.buttons[0].data))
+    assert again == [Notice(render.ALREADY_DONE_TEXT), Edit(500, render.CANCELLED_TEXT)]
+
+
+async def test_auto_confirm_leaves_meals_of_a_migrated_chat_alone(
+    make_env: Callable[..., Env],
+) -> None:
+    env = make_env(meal_payload(), meal_payload(), calorie={"auto_confirm_after_min": 5})
+    only_reply(await env.handler.handle_message(photo(1)), sent_as=601)
+    old_chat = from_update(make_update(2, chat_id=GROUP_A - 1, text=None, photo=True))
+    assert old_chat is not None
+    only_reply(await env.handler.handle_message(old_chat), sent_as=602)
+    env.clock.now += timedelta(minutes=6)
+    [edit] = await env.handler.auto_confirm()
+    assert isinstance(edit, Edit)
+    assert edit.message_id == 601
+    assert (m := env.repo.meal_by_source(GROUP_A - 1, 20)) is not None
+    assert m.status == "pending"

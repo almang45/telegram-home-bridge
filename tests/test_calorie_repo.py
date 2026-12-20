@@ -141,7 +141,19 @@ def test_stale_pending_lists_only_old_pending(repo: CalorieRepository) -> None:
     done = repo.add_meal(meal(2, NOW), NOW - timedelta(hours=1))
     repo.set_status(done.id, "deleted", expected="pending")
     repo.add_meal(meal(3, NOW), NOW)
-    assert [m.id for m in repo.stale_pending(NOW - timedelta(minutes=30))] == [old.id]
+    repo.add_meal(meal(4, NOW, chat=-7), NOW - timedelta(hours=1))  # another chat
+    assert [m.id for m in repo.stale_pending(NOW - timedelta(minutes=30), -5)] == [old.id]
+
+
+def test_revive_unseen_only_touches_meals_dropped_unseen(repo: CalorieRepository) -> None:
+    unseen = repo.add_meal(meal(1, NOW), NOW - timedelta(hours=1))
+    cancelled = seen(repo, meal(2, NOW))
+    for m in (unseen, cancelled):
+        repo.set_status(m.id, "deleted", expected="pending")
+    assert repo.revive_unseen(unseen.id, NOW)
+    assert not repo.revive_unseen(cancelled.id, NOW)
+    assert not repo.revive_unseen(unseen.id, NOW)  # already pending
+    assert [m.id for m in repo.stale_pending(NOW - timedelta(minutes=30), -5)] == []
 
 
 def test_day_total_skips_pending_meals_nobody_saw(repo: CalorieRepository) -> None:

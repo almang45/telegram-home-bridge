@@ -68,6 +68,10 @@ class CalorieHandler:
             self._deps.group.tz,
         )
         stored = self._repo.meal_by_source(message.chat_id, message.message_id)
+        if stored is not None and self._repo.revive_unseen(stored.id, self._now()):
+            # Auto-confirm dropped it because its reply never went out: offer it again, fresh.
+            log.info("calorie.unseen_revived", extra={"meal_id": stored.id})
+            stored = replace(stored, status="pending")
         if stored is not None:
             # Replayed after a crash between saving and completing: reply without a second call.
             log.info("calorie.replayed", extra={"meal_id": stored.id})
@@ -179,7 +183,8 @@ class CalorieHandler:
         action = parsed[0]
         status = _ACTION_STATUS[action]
         if not self._repo.set_status(meal.id, status, expected="pending"):
-            return self._already_done(callback.message_id, self._repo.meal(meal.id) or meal)
+            current = self._repo.meal(meal.id) or meal
+            return self._already_done(callback.message_id, current, action)
         log.info("calorie.meal_updated", extra={"meal_id": meal.id, "status": status})
         updated = replace(meal, status=status)
         if action == render.ACTION_CORRECT:
@@ -192,11 +197,11 @@ class CalorieHandler:
             self._final_edit(callback.message_id, updated),
         ]
 
-    def _already_done(self, message_id: int, current: Meal) -> Sequence[Outgoing]:
-        if current.status == "deleted":
-            # Its message already says cancelled or asks for a correction: leave it.
-            return [Notice(render.ALREADY_DONE_TEXT)]
-        # Saved meanwhile (auto-confirm): refresh so buttons left by a failed edit go away.
+    def _already_done(self, message_id: int, current: Meal, action: str) -> Sequence[Outgoing]:
+        # Refreshed every time, so buttons left by a failed edit go away on the next press.
+        if current.status == "deleted" and action == render.ACTION_CORRECT:
+            # A second Koreksi keeps the correction prompt instead of turning it into "cancelled".
+            return [Notice(render.ALREADY_DONE_TEXT), Edit(message_id, render.CORRECT_TEXT)]
         return [Notice(render.ALREADY_DONE_TEXT), self._final_edit(message_id, current)]
 
     def _final_edit(self, message_id: int, meal: Meal, header: str = render.SAVED_HEADER) -> Edit:
@@ -213,7 +218,9 @@ class CalorieHandler:
     async def auto_confirm(self) -> Sequence[Outgoing]:
         cutoff = self._now() - timedelta(minutes=self._settings.auto_confirm_after_min)
         out: list[Outgoing] = []
-        for meal in self._repo.stale_pending(cutoff):
+        # Only this group's chat: edits go there, and meals from a chat it migrated away from
+        # point at messages that no longer exist in it.
+        for meal in self._repo.stale_pending(cutoff, self._deps.group.chat_id):
             try:
                 out.extend(self._settle(meal))
             except Exception:

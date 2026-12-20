@@ -157,13 +157,22 @@ class CalorieRepository:
         )
         return cur.rowcount == 1
 
-    def stale_pending(self, created_before: datetime) -> list[Meal]:
-        """Pending meals created before the cutoff, oldest first."""
+    def stale_pending(self, created_before: datetime, chat_id: int) -> list[Meal]:
+        """Pending meals of one chat created before the cutoff, oldest first."""
         rows = self._conn.execute(
-            f"{_SELECT} WHERE status = 'pending' AND created_at < ? ORDER BY id",
-            (_utc(created_before),),
+            f"{_SELECT} WHERE status = 'pending' AND chat_id = ? AND created_at < ? ORDER BY id",
+            (chat_id, _utc(created_before)),
         ).fetchall()
         return [_meal(r) for r in rows]
+
+    def revive_unseen(self, meal_id: int, now: datetime) -> bool:
+        """Make a meal dropped as unseen pending again, as if just created; False otherwise."""
+        cur = self._conn.execute(
+            "UPDATE meals SET status = 'pending', created_at = ?"
+            " WHERE id = ? AND status = 'deleted' AND bot_message_id IS NULL",
+            (_utc(now), meal_id),
+        )
+        return cur.rowcount == 1
 
     def day_total_kcal(
         self, telegram_id: int, day: date, tz: ZoneInfo, *, plus_meal: int | None = None
