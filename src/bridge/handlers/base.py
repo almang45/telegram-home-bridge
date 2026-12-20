@@ -27,6 +27,8 @@ class HandlerDeps:
     model: ModelClient
     data_dir: Path
     files: FileSource
+    # Our own @username, to tell "/cmd@us" from a command addressed to another bot.
+    bot_username: str | None = None
 
 
 class Handler(Protocol):

@@ -129,6 +129,7 @@ class FakeTelegram:
         self.files: dict[str, bytes] = {}
         self.downloads: list[str] = []
         self.block = False
+        self.bot_username: str | None = "family_bot"
         self.commands: dict[int, tuple[str, ...]] = {}
         self.command_errors: list[BaseException] = []
 

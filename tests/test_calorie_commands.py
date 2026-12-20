@@ -337,3 +337,42 @@ async def test_presets_lists_and_delpreset_removes(env: Env) -> None:
     assert (await command(env, 10, "/delpreset pagi")).text == render.preset_missing_text("pagi")
     assert (await command(env, 11, "/eat pagi")).text == render.preset_missing_text("pagi")
     assert [p.name for p in env.repo.presets(ALICE)] == ["siang"]
+
+
+async def test_undo_skips_a_meal_whose_reply_never_went_out(env: Env) -> None:
+    seen = await log_meal(env, 1)
+    await env.handler.handle_message(msg(2, "nasi"))  # reply lost: unseen, never counted
+    out = await env.handler.handle_message(msg(3, "/undo"))
+    assert out[1] == Edit(seen, render.CANCELLED_TEXT)
+    meals = [env.repo.meal_by_source(GROUP_A, source) for source in (10, 20)]
+    assert [m.status if m else None for m in meals] == ["deleted", "pending"]
+
+
+async def test_replayed_undo_deletes_nothing_more(env: Env) -> None:
+    await log_meal(env, 1)
+    second = await log_meal(env, 2)
+    first_out = await env.handler.handle_message(msg(3, "/undo"))
+    # The same /undo again, as after a crash before its update was marked done.
+    again = await env.handler.handle_message(msg(3, "/undo"))
+    assert again == first_out
+    assert again[1] == Edit(second, render.CANCELLED_TEXT)
+    meals = [env.repo.meal_by_source(GROUP_A, source) for source in (10, 20)]
+    assert [m.status if m else None for m in meals] == ["pending", "deleted"]
+
+
+@pytest.mark.parametrize("body", ["/today@other_bot", "/start@other_bot", "/undo@Other_Bot"])
+async def test_command_for_another_bot_is_ignored(env: Env, body: str) -> None:
+    await log_meal(env, 1)
+    assert await env.handler.handle_message(msg(2, body)) == []
+    assert (m := env.repo.meal_by_source(GROUP_A, 10)) is not None
+    assert m.status == "pending"
+
+
+@pytest.mark.parametrize("body", ["/today@family_bot", "/today@Family_Bot"])
+async def test_command_addressed_to_this_bot_is_answered(env: Env, body: str) -> None:
+    reply = await command(env, 1, body)
+    assert reply.text.startswith("Belum ada catatan hari ini")
+
+
+async def test_unknown_command_for_this_bot_keeps_the_fixed_reply(env: Env) -> None:
+    assert (await command(env, 1, "/start@family_bot")).text == render.OUT_OF_SCOPE_TEXT

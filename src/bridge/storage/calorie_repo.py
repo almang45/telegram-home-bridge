@@ -201,11 +201,26 @@ class CalorieRepository:
         return None if row is None else _meal(row)
 
     def latest_meal(self, telegram_id: int, chat_id: int) -> Meal | None:
-        """The user's most recently logged meal in the chat that is not deleted."""
+        """The user's most recently logged meal in the chat that counts toward totals."""
         row = self._conn.execute(
-            f"{_SELECT} WHERE telegram_id = ? AND chat_id = ? AND status != 'deleted'"
+            f"{_SELECT} WHERE telegram_id = ? AND chat_id = ? AND {_COUNTED}"
             " ORDER BY id DESC LIMIT 1",
-            (telegram_id, chat_id),
+            (telegram_id, chat_id, None),
+        ).fetchone()
+        return None if row is None else _meal(row)
+
+    def undo_meal(self, meal: Meal, by_message_id: int) -> bool:
+        """Delete a meal for an /undo message; False when its status changed meanwhile."""
+        cur = self._conn.execute(
+            "UPDATE meals SET status = 'deleted', undone_by_message_id = ?"
+            " WHERE id = ? AND status = ?",
+            (by_message_id, meal.id, meal.status),
+        )
+        return cur.rowcount == 1
+
+    def meal_undone_by(self, chat_id: int, message_id: int) -> Meal | None:
+        row = self._conn.execute(
+            f"{_SELECT} WHERE chat_id = ? AND undone_by_message_id = ?", (chat_id, message_id)
         ).fetchone()
         return None if row is None else _meal(row)
 

@@ -110,9 +110,11 @@ class CalorieHandler:
 
     async def _command(self, message: Incoming, user: User, text: str) -> Sequence[Outgoing]:
         head, _, arg = text.partition(" ")
-        # shortcut: "/cmd@otherbot" is treated as ours; check the bot username if a group ever
-        # has a second bot answering the same command names.
-        name = head[1:].partition("@")[0].lower()
+        name, _, addressee = head[1:].partition("@")
+        if addressee and addressee.casefold() != (self._deps.bot_username or "").casefold():
+            # "/cmd@otherbot" belongs to another bot in the group.
+            return []
+        name = name.lower()
         run = self._commands.get(name)
         if run is None:
             return [Reply(render.OUT_OF_SCOPE_TEXT, message.message_id)]
@@ -152,10 +154,17 @@ class CalorieHandler:
         return [Reply(render.target_set_text(kcal, total), message.message_id)]
 
     async def _undo(self, message: Incoming, user: User, _arg: str) -> Sequence[Outgoing]:
-        meal = self._repo.latest_meal(user.telegram_id, message.chat_id)
-        if meal is None or not self._repo.set_status(meal.id, "deleted", expected=meal.status):
-            return [Reply(render.UNDO_NOTHING_TEXT, message.message_id)]
-        log.info("calorie.meal_updated", extra={"meal_id": meal.id, "status": "deleted"})
+        if message.message_id is None:
+            return []
+        meal = self._repo.meal_undone_by(message.chat_id, message.message_id)
+        if meal is not None:
+            # Replayed after a crash: answer again instead of deleting the next meal.
+            log.info("calorie.replayed", extra={"meal_id": meal.id})
+        else:
+            meal = self._repo.latest_meal(user.telegram_id, message.chat_id)
+            if meal is None or not self._repo.undo_meal(meal, message.message_id):
+                return [Reply(render.UNDO_NOTHING_TEXT, message.message_id)]
+            log.info("calorie.meal_updated", extra={"meal_id": meal.id, "status": "deleted"})
         tz = ZoneInfo(user.tz)
         day = meal.eaten_at.astimezone(tz).date()
         total = self._repo.day_total_kcal(user.telegram_id, day, tz)

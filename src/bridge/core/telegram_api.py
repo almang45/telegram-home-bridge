@@ -33,6 +33,11 @@ class FileSource(Protocol):
 
 
 class TelegramAPI(FileSource, Protocol):
+    @property
+    def bot_username(self) -> str | None:
+        """The bot's @username; known once the bot is initialised."""
+        ...
+
     async def get_updates(self, offset: int | None, timeout: int) -> Sequence[Update]: ...
 
     async def send(self, chat_id: int, thread_id: int | None, reply: Reply) -> int:
@@ -51,6 +56,10 @@ class TelegramAPI(FileSource, Protocol):
 class PtbTelegram:
     def __init__(self, bot: Bot) -> None:
         self.bot = bot
+
+    @property
+    def bot_username(self) -> str | None:
+        return self.bot.username
 
     async def get_updates(self, offset: int | None, timeout: int) -> Sequence[Update]:
         return await self.bot.get_updates(

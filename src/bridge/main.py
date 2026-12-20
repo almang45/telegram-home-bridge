@@ -42,7 +42,13 @@ async def run(
     try:
         repo.prune_processed(PROCESSED_RETENTION_DAYS)
         router = Router.build(
-            config, REGISTRY, model, repo, settings.bridge_data_dir, files=telegram
+            config,
+            REGISTRY,
+            model,
+            repo,
+            settings.bridge_data_dir,
+            files=telegram,
+            bot_username=telegram.bot_username,
         )
         bridge = Bridge(telegram, router, repo, config)
         await bridge.register_commands()
