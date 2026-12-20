@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "Telegram bot bridge that routes household chats to handlers (calorie tracking, inventory)."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "anthropic>=2.23,<3",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "pyyaml>=6.0",
+]
 
 [project.scripts]
 bridge = "bridge.main:main"
@@ -12,12 +17,14 @@ bridge-healthcheck = "bridge.healthcheck:main"
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.1",
     "mypy>=1.13",
     "pre-commit>=4.0",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "pytest-cov>=6.0",
     "ruff>=0.8",
+    "types-pyyaml>=6.0.12.20261217",
 ]
 
 [build-system]
@@ -35,7 +42,7 @@ line-length = 100
 select = ["E", "W", "F", "I", "B", "UP", "S", "SIM", "RUF", "PL", "PT", "ANN"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "PLR2004"]
+"tests/**" = ["S101", "PLR2004", "ANN401"]
 
 [tool.mypy]
 strict = true

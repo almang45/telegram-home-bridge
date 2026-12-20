@@ -1,14 +1,21 @@
 # Copy to config/groups.yaml (git-ignored) and replace with real ids.
-# All ids below are fictitious.
+# All ids below are fictitious. Validated at start; any error stops the bridge (exit 78).
+default_model: claude-sonnet-5-5   # per-group `model` overrides it
+admin_user_ids: []                 # users allowed to talk to the bot in private chats
 groups:
-  - name: family-calories
+  - name: family-test
     chat_id: -1000000000001
-    handler: calorie
-    allowed_user_ids:
+    handler: echo                  # calorie (M2) and inventory (M5) are not implemented yet
+    allowed_users:
       - 100000001
       - 100000002
-  - name: pantry
+    tz: Asia/Jakarta
+  - name: pantry-topic
     chat_id: -1000000000002
-    handler: inventory
-    allowed_user_ids:
+    thread_id: 42                  # optional: route one forum topic
+    handler: echo
+    model: claude-haiku-5-5
+    allowed_users:
       - 100000001
+    db: pantry.db                  # resolved under BRIDGE_DATA_DIR; paths outside it are rejected
+    intents: []
