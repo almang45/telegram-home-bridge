@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from bridge.core.config import ConfigError, load_config, load_settings
+from bridge.core.model import WORST_CASE_S
 
 EXAMPLE = Path(__file__).parent.parent / "config" / "groups.example.yaml"
 HANDLERS = frozenset({"echo"})
@@ -53,6 +54,25 @@ def test_example_config_is_valid(tmp_path: Path) -> None:
 def test_invalid_config_names_the_field(tmp_path: Path, data: object, field: str) -> None:
     with pytest.raises(ConfigError, match=field.replace(".", r"\.")):
         _load(tmp_path, data)
+
+
+def test_message_timeout_must_cover_model_worst_case(tmp_path: Path) -> None:
+    config = _load(tmp_path, {"groups": [_group()]})
+    # Headroom for one photo download before the model call.
+    assert config.limits.message_timeout_s >= WORST_CASE_S + 30
+    with pytest.raises(ConfigError, match=r"limits\.message_timeout_s"):
+        _load(tmp_path, {"limits": {"message_timeout_s": 120}, "groups": [_group()]})
+
+
+@pytest.mark.parametrize(
+    ("limits", "grace"),
+    [({}, 270), ({"message_timeout_s": 300}, 300), ({"shutdown_grace_s": 30}, 30)],
+)
+def test_shutdown_grace_defaults_to_message_timeout(
+    tmp_path: Path, limits: dict[str, float], grace: float
+) -> None:
+    config = _load(tmp_path, {"limits": limits, "groups": [_group()]})
+    assert config.limits.shutdown_grace_s == grace
 
 
 def test_same_chat_different_threads_allowed(tmp_path: Path) -> None:

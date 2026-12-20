@@ -1,0 +1,293 @@
+"""Admission, per-chat serial queues and dispatch of Telegram updates to handlers."""
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from telegram import Update
+from telegram.error import TelegramError
+
+from bridge.core.config import AppConfig
+from bridge.core.limits import DailyLimitError, Throttle, UserRateLimiter
+from bridge.core.logging import log_context, new_correlation_id
+from bridge.core.router import Route, Router
+from bridge.core.telegram_api import TelegramAPI
+from bridge.core.updates import Incoming, Reply, from_update
+from bridge.storage.core_repo import CoreRepository
+
+log = logging.getLogger(__name__)
+
+FAILED_TEXT = "Sorry, something went wrong while handling that. Please try again."
+TIMEOUT_TEXT = "Sorry, that took too long and was cancelled. Please try again."
+RATE_TEXT = "You're sending messages faster than I can handle. I'll ignore new ones for a bit."
+DAILY_TEXT = "This group reached today's limit for AI requests. I'll be back tomorrow."
+_GROUP_CHATS = frozenset({"group", "supergroup"})
+
+
+@dataclass(frozen=True)
+class _Job:
+    incoming: Incoming
+    route: Route
+    correlation_id: str
+
+
+class Bridge:
+    def __init__(
+        self,
+        telegram: TelegramAPI,
+        router: Router,
+        repo: CoreRepository,
+        config: AppConfig,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._telegram = telegram
+        # Messages sent before this are backlog from downtime, not live traffic.
+        self._started_at = datetime.now(UTC)
+        self._router = router
+        self._repo = repo
+        self._config = config
+        limits = config.limits
+        self._rate = UserRateLimiter(limits.user_burst, limits.user_per_minute, clock)
+        self._rate_notice = Throttle()
+        self._daily_notice = Throttle()
+        # Supergroups migrated from a configured group: never left, never routed until configured.
+        self._migrated = repo.migrated_chats()
+        self._queues: dict[tuple[int, int | None], asyncio.Queue[_Job]] = {}
+        self._workers: dict[tuple[int, int | None], asyncio.Task[None]] = {}
+        self._draining = False
+
+    async def receive(self, updates: Sequence[Update], next_offset: int) -> None:
+        """Persist a fetched batch, confirm it to Telegram via the offset, then admit it."""
+        payloads = [(u.update_id, json.dumps(u.to_dict())) for u in updates]
+        fresh = set(self._repo.stash(payloads, next_offset))
+        for update in updates:
+            if update.update_id in fresh:
+                await self.admit(update)
+
+    async def replay_pending(self) -> int:
+        """Admit updates stored before a restart, oldest first; dead-letter unparsable ones."""
+        admitted = 0
+        for update_id, payload in self._repo.pending():
+            try:
+                update = Update.de_json(json.loads(payload), None)
+            except Exception as exc:
+                # One bad row must not block every start; keep it for inspection and move on.
+                log.error(
+                    "update.dead_lettered",
+                    extra={"update_id": update_id, "error": type(exc).__name__},
+                )
+                self._repo.dead_letter(update_id)
+                continue
+            await self.admit(update, backlog=True)
+            admitted += 1
+        return admitted
+
+    async def admit(self, update: Update, *, backlog: bool = False) -> None:
+        """Queue an update for its chat; waits for room, so a full queue holds back intake."""
+        correlation_id = new_correlation_id()
+        with log_context(correlation_id=correlation_id, update_id=update.update_id):
+            migration = _migration(update)
+            if migration is not None:
+                self._on_migration(*migration)
+                self._complete(update.update_id)
+                return
+            incoming = from_update(update)
+            if incoming is None:
+                log.info("update.ignored")
+                self._complete(update.update_id)
+                return
+            backlog = backlog or (
+                incoming.sent_at is not None and incoming.sent_at < self._started_at
+            )
+            with log_context(chat_id=incoming.chat_id, user_id=incoming.user_id):
+                await self._admit(incoming, correlation_id, backlog=backlog)
+
+    async def _admit(self, incoming: Incoming, correlation_id: str, *, backlog: bool) -> None:
+        route = await self._authorize(incoming)
+        if route is None or incoming.user_id is None:
+            self._complete(incoming.update_id)
+            await self._stop_spinner(incoming)
+            return
+        # Backlog was sent at a normal pace and queued up while we were down: never drop it.
+        if not backlog and not await self._within_rate(incoming, incoming.user_id):
+            return
+        queue = self._queue_for(incoming.queue_key)
+        if queue.full():
+            log.info("update.backpressure", extra={"queue_size": queue.maxsize})
+        # Waits for room: the poller stops fetching and Telegram holds later updates.
+        # shortcut: a full queue also holds back other chats; per-chat intake if that bites.
+        await queue.put(_Job(incoming, route, correlation_id))
+        log.info("update.queued", extra={"handler": route.group.handler, "backlog": backlog})
+
+    async def _within_rate(self, incoming: Incoming, user_id: int) -> bool:
+        allowed = self._rate.allow(incoming.chat_id, user_id)
+        notify = self._rate_notice.first_rejection((incoming.chat_id, user_id), allowed)
+        if not allowed:
+            log.warning("update.rate_limited")
+            self._complete(incoming.update_id)
+            await self._stop_spinner(incoming)
+            if notify:
+                await self._send(incoming, [Reply(RATE_TEXT, incoming.message_id)])
+        return allowed
+
+    async def _authorize(self, incoming: Incoming) -> Route | None:
+        """The allowlist: anything that fails here never reaches a handler or the model."""
+        if incoming.chat_type == "private" and incoming.user_id not in self._config.admin_user_ids:
+            log.warning("update.rejected", extra={"reason": "private_not_admin"})
+            return None
+        route = self._router.resolve(incoming.chat_id, incoming.thread_id)
+        if route is None:
+            known = self._router.knows_chat(incoming.chat_id) or incoming.chat_id in self._migrated
+            log.warning(
+                "update.rejected", extra={"reason": "unroutable" if known else "unknown_chat"}
+            )
+            if not known and incoming.chat_type in _GROUP_CHATS:
+                await self._leave(incoming.chat_id)
+            return None
+        if incoming.user_id not in route.group.allowed_users:
+            log.warning("update.rejected", extra={"reason": "unknown_user"})
+            return None
+        return route
+
+    def _on_migration(self, old_chat_id: int, new_chat_id: int) -> None:
+        ids = {"old_chat_id": old_chat_id, "new_chat_id": new_chat_id}
+        if self._router.knows_chat(new_chat_id):
+            log.info("chat.migrated", extra=ids)
+            return
+        if self._router.knows_chat(old_chat_id):
+            self._migrated.add(new_chat_id)
+            self._repo.add_migrated_chat(new_chat_id, old_chat_id)
+        # Never leave here: the new supergroup is the operator's own group under a new id.
+        log.warning(
+            "chat.migrated",
+            extra={**ids, "action": "set chat_id to new_chat_id in groups.yaml and restart"},
+        )
+
+    def _queue_for(self, key: tuple[int, int | None]) -> asyncio.Queue[_Job]:
+        queue = self._queues.get(key)
+        if queue is None:
+            queue = self._queues[key] = asyncio.Queue(self._config.limits.queue_size)
+            self._workers[key] = asyncio.create_task(self._work(queue), name=f"chat-{key}")
+        return queue
+
+    async def _work(self, queue: asyncio.Queue[_Job]) -> None:
+        while True:
+            job = await queue.get()
+            if self._draining:
+                # Not started, so it stays in the inbox and replays on the next start.
+                queue.task_done()
+                continue
+            try:
+                inc = job.incoming
+                with log_context(
+                    correlation_id=job.correlation_id,
+                    update_id=inc.update_id,
+                    chat_id=inc.chat_id,
+                    user_id=inc.user_id,
+                    handler=job.route.group.handler,
+                ):
+                    await self._process(job)
+            except Exception:
+                # The update stays in the inbox and is retried on the next start.
+                log.exception("worker.job_failed")
+            finally:
+                queue.task_done()
+
+    async def _process(self, job: _Job) -> None:
+        inc, route = job.incoming, job.route
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(self._config.limits.message_timeout_s):
+                if inc.kind == "callback_query":
+                    replies = await route.handler.handle_callback(inc)
+                else:
+                    replies = await route.handler.handle_message(inc)
+        except TimeoutError:
+            log.warning("handler.timeout")
+            replies = [Reply(TIMEOUT_TEXT, inc.message_id)]
+        except DailyLimitError as exc:
+            log.warning("handler.daily_limit", extra={"group": route.group.name})
+            notify = self._daily_notice.first_rejection((route.group.name, exc.day), allowed=False)
+            replies = [Reply(DAILY_TEXT, inc.message_id)] if notify else []
+        except Exception:
+            # Isolates handler bugs: the chat gets a generic reply and polling continues.
+            log.exception("handler.failed")
+            replies = [Reply(FAILED_TEXT, inc.message_id)]
+        # Completed before sending: a crash now loses a reply instead of sending it twice.
+        self._complete(inc.update_id)
+        log.info(
+            "handler.done",
+            extra={
+                "replies": len(replies),
+                "duration_ms": round((time.monotonic() - started) * 1000),
+            },
+        )
+        if inc.callback_id is not None:
+            await self._answer_callback(inc.callback_id)
+        await self._send(inc, replies)
+
+    def _complete(self, update_id: int) -> None:
+        if not self._repo.complete(update_id):
+            log.warning("update.already_processed")
+
+    async def _send(self, inc: Incoming, replies: Sequence[Reply]) -> None:
+        for reply in replies:
+            try:
+                await self._telegram.send(inc.chat_id, inc.thread_id, reply)
+            except TelegramError as exc:
+                # shortcut: no resend; add an outbox with retry if lost replies show up in logs.
+                log.error("reply.failed", extra={"error": type(exc).__name__})
+
+    async def _stop_spinner(self, incoming: Incoming) -> None:
+        # A rejected button press is still answered, or the client spins until it times out.
+        if incoming.callback_id is not None:
+            await self._answer_callback(incoming.callback_id)
+
+    async def _answer_callback(self, callback_id: str) -> None:
+        try:
+            await self._telegram.answer_callback(callback_id)
+        except TelegramError as exc:
+            log.error("callback.answer_failed", extra={"error": type(exc).__name__})
+
+    async def _leave(self, chat_id: int) -> None:
+        try:
+            await self._telegram.leave_chat(chat_id)
+        except TelegramError as exc:
+            log.error("chat.leave_failed", extra={"error": type(exc).__name__})
+            return
+        log.warning("chat.left")
+
+    async def join(self) -> None:
+        """Wait until every queued job has been handled."""
+        await asyncio.gather(*(q.join() for q in self._queues.values()))
+
+    async def drain(self, grace_s: float) -> bool:
+        """Finish in-flight jobs for up to grace_s; queued ones are not started and replay later."""
+        self._draining = True
+        try:
+            await asyncio.wait_for(self.join(), timeout=grace_s)
+            drained = True
+        except TimeoutError:
+            drained = False
+        for worker in self._workers.values():
+            worker.cancel()
+        # Workers only end by cancellation; job errors are logged inside the loop.
+        await asyncio.gather(*self._workers.values(), return_exceptions=True)
+        log.info("bridge.drained", extra={"complete": drained})
+        return drained
+
+
+def _migration(update: Update) -> tuple[int, int] | None:
+    """(old, new) chat ids when a group was upgraded to a supergroup, else None."""
+    msg = update.message
+    if msg is None:
+        return None
+    if msg.migrate_to_chat_id is not None:
+        return msg.chat.id, msg.migrate_to_chat_id
+    if msg.migrate_from_chat_id is not None:
+        return msg.migrate_from_chat_id, msg.chat.id
+    return None

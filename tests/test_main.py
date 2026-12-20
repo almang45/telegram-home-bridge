@@ -3,45 +3,88 @@ import json
 import signal
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
+from telegram.error import InvalidToken
 
 from bridge import main as bridge_main
-from bridge.core.config import load_settings
+from bridge.core.logging import configure_logging
 from bridge.storage import core_repo
+from tests.fakes import FakeModelClient, FakeTelegram, make_update
 
 EXAMPLE = Path(__file__).parent.parent / "config" / "groups.example.yaml"
+EXAMPLE_CHAT = -1000000000001
+EXAMPLE_USER = 100000001
 
 
 @pytest.fixture
-def env(secrets_env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+def env(
+    secrets_env: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> dict[str, str]:
     monkeypatch.setenv("BRIDGE_CONFIG_FILE", str(EXAMPLE))
+    monkeypatch.setenv("BRIDGE_HEARTBEAT_FILE", str(tmp_path / "hb"))
     return secrets_env
 
 
-async def test_run_returns_when_stopped() -> None:
+async def test_run_end_to_end_with_echo(
+    env: dict[str, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure_logging(secrets=[env["TELEGRAM_BOT_TOKEN"]])
+    settings, config = bridge_main.load()
+    tg = FakeTelegram([make_update(1, chat_id=EXAMPLE_CHAT, user_id=EXAMPLE_USER, text="ping")])
     stop = asyncio.Event()
+    task = asyncio.create_task(bridge_main.run(settings, config, tg, FakeModelClient(), stop))
+    for _ in range(200):
+        if tg.sent:
+            break
+        await asyncio.sleep(0.005)
     stop.set()
-    await asyncio.wait_for(bridge_main.run(stop), timeout=1)
+    await asyncio.wait_for(task, timeout=3)
+    assert tg.texts() == ["ping"]
+    assert (tmp_path / "hb").exists()
+    out = capsys.readouterr().out
+    lines = [json.loads(line) for line in out.splitlines()]
+    update_lines = [line for line in lines if line["update_id"] == 1]
+    assert {line["event"] for line in update_lines} >= {"update.queued", "handler.done"}
+    assert len({line["correlation_id"] for line in update_lines}) == 1
+    assert all(line["chat_id"] == EXAMPLE_CHAT for line in update_lines)
+    assert "ping" not in out
+    assert env["TELEGRAM_BOT_TOKEN"] not in out
+    assert lines[-1]["event"] == "bridge stopped"
 
 
-async def test_serve_migrates_and_stops_on_sigterm(
+async def test_serve_registers_signals_and_closes_bot(
     env: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Fire the registered handler instead of signalling pytest, so a regression can't kill the run.
     loop = asyncio.get_running_loop()
     handlers: dict[int, Callable[[], object]] = {}
+    events: list[str] = []
 
     def capture(sig: int, callback: Callable[[], object]) -> None:
         handlers[sig] = callback
-        if sig == signal.SIGTERM:
-            loop.call_soon(callback)
+
+    class FakeBot:
+        def __init__(self, token: str) -> None:
+            events.append("init")
+
+        async def __aenter__(self) -> "FakeBot":
+            events.append("enter")
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            events.append("exit")
+
+    async def fake_run(*args: Any) -> None:
+        events.append("run")
 
     monkeypatch.setattr(loop, "add_signal_handler", capture)
+    monkeypatch.setattr(bridge_main, "Bot", FakeBot)
+    monkeypatch.setattr(bridge_main, "run", fake_run)
     settings, config = bridge_main.load()
     await asyncio.wait_for(bridge_main.serve(settings, config), timeout=2)
     assert set(handlers) == {signal.SIGTERM, signal.SIGINT}
-    assert (Path(env["BRIDGE_DATA_DIR"]) / "core.db").exists()
+    assert events == ["init", "enter", "run", "exit"]
 
 
 def test_invalid_config_exits_with_config_code(
@@ -78,24 +121,30 @@ def test_empty_token_exits_with_config_code(
     assert exc.value.code == bridge_main.EXIT_CONFIG
 
 
-def test_failed_migration_exits_nonzero(
+def test_rejected_token_exits_with_config_code(
+    env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_serve(*args: object) -> None:
+        raise InvalidToken("Unauthorized")
+
+    monkeypatch.setattr(bridge_main, "serve", fake_serve)
+    with pytest.raises(SystemExit) as exc:
+        bridge_main.main()
+    assert exc.value.code == bridge_main.EXIT_CONFIG
+
+
+def test_runtime_error_exits_with_runtime_code(
     env: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     migrations = tmp_path / "migrations"
     migrations.mkdir()
     (migrations / "0001_bad.sql").write_text("CREATE TABLE t (;", encoding="utf-8")
     monkeypatch.setattr(core_repo, "CORE_MIGRATIONS", migrations)
-    with pytest.raises(SystemExit) as exc:
-        bridge_main.main()
-    assert exc.value.code == 1
 
-
-def test_main_runs_serve(env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
-    called: list[str] = []
-
-    async def fake_serve(settings: object, config: object) -> None:
-        called.append(type(settings).__name__)
+    async def fake_serve(settings: Any, config: Any) -> None:
+        await bridge_main.run(settings, config, FakeTelegram(), FakeModelClient(), asyncio.Event())
 
     monkeypatch.setattr(bridge_main, "serve", fake_serve)
-    bridge_main.main()
-    assert called == [type(load_settings()).__name__]
+    with pytest.raises(SystemExit) as exc:
+        bridge_main.main()
+    assert exc.value.code == bridge_main.EXIT_RUNTIME

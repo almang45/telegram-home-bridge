@@ -21,9 +21,12 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from bridge.core.model import WORST_CASE_S
 from bridge.storage.core_repo import CORE_DB
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
+# Model worst case (226.5 s) plus headroom for downloading one photo before the call.
+DEFAULT_MESSAGE_TIMEOUT_S = 270.0
 _CORE_DB_FILES = frozenset(CORE_DB + suffix for suffix in ("", "-wal", "-shm", "-journal"))
 
 
@@ -103,11 +106,35 @@ class Group(BaseModel):
         return value
 
 
+class Limits(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    queue_size: int = Field(default=20, ge=1)
+    # Covers the model client's worst case (timeout x attempts + backoff), so a slow call is not
+    # cancelled after it was billed.
+    message_timeout_s: float = Field(default=DEFAULT_MESSAGE_TIMEOUT_S, ge=WORST_CASE_S)
+    user_burst: int = Field(default=5, ge=1)
+    user_per_minute: float = Field(default=6, gt=0)
+    daily_model_calls: int = Field(default=200, ge=0)
+    # Defaults to message_timeout_s so an in-flight call finishes instead of being replayed
+    # (and billed twice); the service stop timeout must exceed it (README).
+    shutdown_grace_s: float = Field(default=DEFAULT_MESSAGE_TIMEOUT_S, gt=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _grace_follows_timeout(cls, data: object) -> object:
+        if isinstance(data, dict) and "shutdown_grace_s" not in data:
+            timeout = data.get("message_timeout_s", DEFAULT_MESSAGE_TIMEOUT_S)
+            return {**data, "shutdown_grace_s": timeout}
+        return data
+
+
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     default_model: str = DEFAULT_MODEL
     admin_user_ids: tuple[int, ...] = ()
+    limits: Limits = Limits()
     groups: tuple[Group, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
