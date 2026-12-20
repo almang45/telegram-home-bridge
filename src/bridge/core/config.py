@@ -59,6 +59,15 @@ class _Context:
     handlers: Collection[str]
 
 
+class CalorieSettings(BaseModel):
+    """Options read by the calorie handler; ignored by other handlers."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # Starting target for a user's first message; their row keeps it afterwards.
+    daily_target_kcal: int = Field(default=2000, ge=500, le=10000)
+
+
 class Group(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -71,6 +80,7 @@ class Group(BaseModel):
     intents: tuple[str, ...] = ()
     db: Path | None = None
     tz: str = "UTC"
+    calorie: CalorieSettings = CalorieSettings()
 
     @field_validator("handler")
     @classmethod
@@ -146,6 +156,10 @@ class AppConfig(BaseModel):
         names = Counter(g.name for g in self.groups)
         if dupe_names := [n for n, c in names.items() if c > 1]:
             raise ValueError(f"duplicate group name: {dupe_names}")
+        # Handler tables key rows by per-chat ids, so two groups must never share a file.
+        dbs = Counter(g.db for g in self.groups if g.db is not None)
+        if dupe_dbs := [str(p.name) for p, c in dbs.items() if c > 1]:
+            raise ValueError(f"groups share a db file: {dupe_dbs}")
         return self
 
     def model_for(self, group: Group) -> str:

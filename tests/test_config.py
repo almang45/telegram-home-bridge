@@ -49,6 +49,12 @@ def test_example_config_is_valid(tmp_path: Path) -> None:
         ({"groups": [_group(typo=1)]}, "groups.0.typo"),
         ({"groups": []}, "groups"),
         ({"groups": [_group(), _group(chat_id=-2)]}, "duplicate group name"),
+        (
+            {"groups": [_group(db="a.db"), _group(name="h", chat_id=-2, db="sub/../a.db")]},
+            "groups share a db file",
+        ),
+        ({"groups": [_group(calorie={"daily_target_kcal": 10})]}, "groups.0.calorie"),
+        ({"groups": [_group(calorie={"typo": 1})]}, "groups.0.calorie.typo"),
     ],
 )
 def test_invalid_config_names_the_field(tmp_path: Path, data: object, field: str) -> None:
