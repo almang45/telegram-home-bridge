@@ -8,6 +8,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+import pytest
 from PIL import Image as PILImage
 from PIL import ImageDraw
 
@@ -204,36 +205,82 @@ async def test_no_output_carries_free_model_text(tmp_path: Path) -> None:
     assert any(t.startswith(render.pending_header(30)) for t in seen)
 
 
+_TEXT_POSITION = {"Reply": 0, "Notice": 0, "Edit": 1}
+
+
 def _text_arg(call: ast.Call) -> ast.expr | None:
-    name = call.func.id if isinstance(call.func, ast.Name) else None
-    index = {"Reply": 0, "Notice": 0, "Edit": 1}.get(name or "")
-    if index is None:
-        return None
-    return call.args[index] if len(call.args) > index else None
+    """The `text` argument of a Reply/Edit/Notice call, positional or keyword."""
+    name = call.func.id if isinstance(call.func, ast.Name) else ""
+    index = _TEXT_POSITION[name]
+    if len(call.args) > index:
+        return call.args[index]
+    return next((k.value for k in call.keywords if k.arg == "text"), None)
 
 
 def _from_code(node: ast.expr) -> bool:
-    """render.X, render.X[...], render.f(...) or self._text(...): fixed strings or templates."""
+    """Only fixed strings from render, the pending header template, or self._text(...).
+
+    Limit: this checks call sites, not what the helpers return. render.pending_header takes
+    only config ints, and self._text only feeds the stored, validated Meal to
+    render.meal_text; test_no_output_carries_free_model_text proves those templates.
+    """
     match node:
-        case ast.Attribute(value=ast.Name(id="render")):
+        case ast.Attribute(value=ast.Name(id="render"), attr=attr) if attr.isupper():
             return True
-        case ast.Subscript(value=ast.Attribute(value=ast.Name(id="render"))):
-            return True
-        case ast.Call(func=ast.Attribute(value=ast.Name(id="render"))):
+        case ast.Subscript(value=ast.Attribute(value=ast.Name(id="render"), attr=attr)):
+            return attr.isupper()
+        case ast.Call(func=ast.Attribute(value=ast.Name(id="render"), attr="pending_header")):
             return True
         case ast.Call(func=ast.Attribute(value=ast.Name(id="self"), attr="_text")):
             return True
     return False
 
 
+def _outgoing_calls(source: str) -> list[ast.Call]:
+    return [
+        n
+        for n in ast.walk(ast.parse(source))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in _TEXT_POSITION
+    ]
+
+
 def test_every_outgoing_text_in_the_handler_comes_from_render() -> None:
-    tree = ast.parse((CALORIE_SRC / "handler.py").read_text(encoding="utf-8"))
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and _text_arg(n) is not None]
+    calls = _outgoing_calls((CALORIE_SRC / "handler.py").read_text(encoding="utf-8"))
     assert len(calls) >= 8
     for call in calls:
         arg = _text_arg(call)
-        assert arg is not None
+        assert arg is not None, f"no resolvable text: {ast.unparse(call)}"
         assert _from_code(arg), ast.unparse(call)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Reply(est.note)",
+        "Notice(text=est.note)",
+        "Edit(1, text=f'{x}')",
+        "Edit(1)",
+        "Reply(*parts)",
+        "Reply(render.meal_text(m))",
+        "Reply(render.number(x))",
+        "Notice(render.helper)",
+    ],
+)
+def test_text_check_rejects_free_or_hidden_text(source: str) -> None:
+    [call] = _outgoing_calls(source)
+    arg = _text_arg(call)
+    assert arg is None or not _from_code(arg)
+
+
+def test_handler_text_helper_only_renders_the_meal() -> None:
+    tree = ast.parse((CALORIE_SRC / "handler.py").read_text(encoding="utf-8"))
+    [helper] = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_text"]
+    [ret] = [n for n in ast.walk(helper) if isinstance(n, ast.Return)]
+    match ret.value:
+        case ast.Call(func=ast.Attribute(value=ast.Name(id="render"), attr="meal_text")):
+            pass
+        case _:
+            pytest.fail(ast.unparse(helper))
 
 
 # --- no access to other databases or handlers ---
