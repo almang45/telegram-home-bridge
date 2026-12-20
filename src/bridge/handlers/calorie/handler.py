@@ -32,11 +32,6 @@ _ACTION_STATUS: dict[str, MealStatus] = {
     render.ACTION_CORRECT: "deleted",
     render.ACTION_CANCEL: "deleted",
 }
-_ACTION_NOTICE = {
-    render.ACTION_SAVE: render.SAVED_NOTICE,
-    render.ACTION_CORRECT: render.CORRECT_NOTICE,
-    render.ACTION_CANCEL: render.CANCELLED_NOTICE,
-}
 
 
 def _utcnow() -> datetime:
@@ -188,8 +183,14 @@ class CalorieHandler:
         log.info("calorie.meal_updated", extra={"meal_id": meal.id, "status": status})
         updated = replace(meal, status=status)
         if action == render.ACTION_CORRECT:
-            return [Notice(_ACTION_NOTICE[action]), Edit(callback.message_id, render.CORRECT_TEXT)]
-        return [Notice(_ACTION_NOTICE[action]), self._final_edit(callback.message_id, updated)]
+            return [
+                Notice(render.ACTION_NOTICE[action]),
+                Edit(callback.message_id, render.CORRECT_TEXT),
+            ]
+        return [
+            Notice(render.ACTION_NOTICE[action]),
+            self._final_edit(callback.message_id, updated),
+        ]
 
     def _final_edit(self, message_id: int, meal: Meal, header: str = render.SAVED_HEADER) -> Edit:
         if meal.status == "deleted":
