@@ -49,8 +49,24 @@ class CoreRepository:
         return fresh
 
     def pending(self) -> list[tuple[int, str]]:
-        rows = self._conn.execute("SELECT update_id, payload FROM inbox ORDER BY update_id")
+        rows = self._conn.execute(
+            "SELECT update_id, payload FROM inbox WHERE failed_at IS NULL ORDER BY update_id"
+        )
         return [(int(r[0]), str(r[1])) for r in rows]
+
+    def dead_letter(self, update_id: int) -> None:
+        """Keep the row but stop replaying it."""
+        self._conn.execute(
+            "UPDATE inbox SET failed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+            " WHERE update_id = ?",
+            (update_id,),
+        )
+
+    def dead_letters(self) -> list[int]:
+        rows = self._conn.execute(
+            "SELECT update_id FROM inbox WHERE failed_at IS NOT NULL ORDER BY update_id"
+        )
+        return [int(r[0]) for r in rows]
 
     def complete(self, update_id: int) -> bool:
         """Move the update from inbox to processed_updates; False when it was already done."""

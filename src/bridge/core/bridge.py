@@ -68,11 +68,22 @@ class Bridge:
                 await self.admit(update)
 
     async def replay_pending(self) -> int:
-        """Admit updates stored before a restart, oldest first."""
-        pending = self._repo.pending()
-        for _, payload in pending:
-            await self.admit(Update.de_json(json.loads(payload), None), backlog=True)
-        return len(pending)
+        """Admit updates stored before a restart, oldest first; dead-letter unparsable ones."""
+        admitted = 0
+        for update_id, payload in self._repo.pending():
+            try:
+                update = Update.de_json(json.loads(payload), None)
+            except Exception as exc:
+                # One bad row must not block every start; keep it for inspection and move on.
+                log.error(
+                    "update.dead_lettered",
+                    extra={"update_id": update_id, "error": type(exc).__name__},
+                )
+                self._repo.dead_letter(update_id)
+                continue
+            await self.admit(update, backlog=True)
+            admitted += 1
+        return admitted
 
     async def admit(self, update: Update, *, backlog: bool = False) -> None:
         """Queue an update for its chat; waits for room, so a full queue holds back intake."""

@@ -33,7 +33,9 @@ the calorie (M2) and inventory (M5) handlers do not exist yet.
    A full queue makes intake wait instead of dropping, so Telegram keeps holding later updates.
 4. The handler runs with a timeout; a daily model-call cap per group is enforced before the API.
 5. The update is marked processed *before* the reply is sent: a crash costs at most one reply,
-   never a duplicate. Unfinished inbox entries are replayed in order on the next start.
+   never a duplicate. Unfinished inbox entries are replayed in order on the next start; one that
+   no longer parses is kept with `failed_at` set (dead letter), logged as `update.dead_lettered`
+   with its `update_id`, and skipped.
 
 On SIGTERM the bridge stops polling, drains the queues for `limits.shutdown_grace_s`, then closes
 the database. Exit codes: 0 clean stop, 78 bad config or rejected bot token, 1 runtime error.

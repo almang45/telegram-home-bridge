@@ -394,6 +394,25 @@ async def test_restart_mid_processing_answers_exactly_once(
     assert core_repo.pending() == []
 
 
+async def test_unparsable_inbox_row_is_dead_lettered_and_rest_replayed(
+    tmp_path: Path, core_repo: CoreRepository, caplog: pytest.LogCaptureFixture
+) -> None:
+    good = [make_update(i, text=f"m{i}") for i in (1, 3)]
+    rows = [(u.update_id, json.dumps(u.to_dict())) for u in good]
+    core_repo.stash([rows[0], (2, "{not json"), rows[1]], 4)
+    env = build(tmp_path, core_repo, [group("a", GROUP_A)])
+    assert await env.bridge.replay_pending() == 2
+    await env.bridge.join()
+    assert env.tg.texts() == ["m1", "m3"]
+    assert core_repo.pending() == []
+    assert core_repo.dead_letters() == [2]
+    record = next(r for r in caplog.records if r.getMessage() == "update.dead_lettered")
+    assert record.levelno == logging.ERROR
+    assert record.update_id == 2  # type: ignore[attr-defined]
+    # The next start skips it instead of failing again.
+    assert await build(tmp_path, core_repo, [group("a", GROUP_A)]).bridge.replay_pending() == 0
+
+
 async def test_drain_waits_for_in_flight_message(tmp_path: Path, core_repo: CoreRepository) -> None:
     env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")])
     gate(env, GROUP_A).delays = {"m1": 0.02}
