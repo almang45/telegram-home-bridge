@@ -4,12 +4,13 @@ from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Self
+from typing import Annotated, Any, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     SecretStr,
@@ -30,13 +31,21 @@ class ConfigError(Exception):
     """Configuration is unusable; the message names the offending fields, never their values."""
 
 
+def _strip(value: object) -> object:
+    return value.strip() if isinstance(value, str) else value
+
+
+# Stripped first, so a whitespace-only or newline-padded value cannot pass as a secret.
+_Secret = Annotated[SecretStr, BeforeValidator(_strip), Field(min_length=1)]
+
+
 class Settings(BaseSettings):
     """Process settings read from the environment only, so secrets never live in a file."""
 
     model_config = SettingsConfigDict(extra="ignore", frozen=True)
 
-    telegram_bot_token: SecretStr = Field(min_length=1)
-    anthropic_api_key: SecretStr = Field(min_length=1)
+    telegram_bot_token: _Secret
+    anthropic_api_key: _Secret
     bridge_data_dir: Path = Path("/data")
     bridge_config_file: Path = Path("config/groups.yaml")
 
