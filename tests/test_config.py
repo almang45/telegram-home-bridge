@@ -37,6 +37,11 @@ def test_example_config_is_valid(tmp_path: Path) -> None:
         ({"groups": [_group(handler="calorie")]}, "groups.0.handler"),
         ({"groups": [_group(db="../escape.db")]}, "groups.0.db"),
         ({"groups": [_group(db="/etc/x.db")]}, "groups.0.db"),
+        ({"groups": [_group(db="core.db")]}, "groups.0.db"),
+        ({"groups": [_group(db="sub/../core.db")]}, "groups.0.db"),
+        ({"groups": [_group(db="core.db-wal")]}, "groups.0.db"),
+        ({"groups": [_group(db=".")]}, "groups.0.db"),
+        ({"groups": [_group(db="sub/..")]}, "groups.0.db"),
         ({"groups": [_group(tz="Mars/Olympus")]}, "groups.0.tz"),
         ({"groups": [_group(chat_id="abc")]}, "groups.0.chat_id"),
         ({"groups": [_group(allowed_users=[])]}, "groups.0.allowed_users"),
@@ -72,6 +77,16 @@ def test_missing_secret_names_variable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake")
     with pytest.raises(ConfigError, match="telegram_bot_token"):
         load_settings()
+
+
+@pytest.mark.parametrize("name", ["TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"])
+def test_empty_secret_is_rejected(
+    secrets_env: dict[str, str], monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv(name, "")
+    with pytest.raises(ConfigError, match=name.lower()) as exc:
+        load_settings()
+    assert not any(value in str(exc.value) for value in secrets_env.values())
 
 
 def test_secrets_not_in_repr_or_logs(

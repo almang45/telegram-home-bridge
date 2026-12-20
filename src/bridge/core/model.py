@@ -18,10 +18,25 @@ from pydantic import BaseModel, SecretStr, ValidationError
 
 log = logging.getLogger(__name__)
 
-REQUEST_TIMEOUT_S = 60.0
+# Structured replies are small, so one attempt must finish well inside the read timeout.
+REQUEST_TIMEOUT = anthropic.Timeout(connect=5.0, read=40.0, write=5.0, pool=5.0)
 # The SDK retries 408/409/429/5xx (529 overloaded included) with exponential backoff and jitter.
-MAX_RETRIES = 4
-DEFAULT_MAX_TOKENS = 16000
+MAX_RETRIES = 2
+DEFAULT_MAX_TOKENS = 2048
+# Mirrors the SDK's backoff (anthropic._constants); a test pins the values.
+SDK_INITIAL_RETRY_DELAY_S = 0.5
+SDK_MAX_RETRY_DELAY_S = 8.0
+
+
+def _attempt_budget_s(timeout: anthropic.Timeout) -> float:
+    return sum(t or 0.0 for t in (timeout.pool, timeout.connect, timeout.write, timeout.read))
+
+
+# Longest one complete() can take; the per-message timeout must not be shorter. A server
+# retry-after header can stretch a retry past this; the message timeout then cuts it off.
+WORST_CASE_S = (MAX_RETRIES + 1) * _attempt_budget_s(REQUEST_TIMEOUT) + sum(
+    min(SDK_INITIAL_RETRY_DELAY_S * 2**n, SDK_MAX_RETRY_DELAY_S) for n in range(MAX_RETRIES)
+)
 
 MediaType = Literal["image/jpeg", "image/png", "image/gif", "image/webp"]
 
@@ -74,7 +89,7 @@ class ModelClient(Protocol):
 
 def build_anthropic(api_key: SecretStr) -> anthropic.AsyncAnthropic:
     return anthropic.AsyncAnthropic(
-        api_key=api_key.get_secret_value(), timeout=REQUEST_TIMEOUT_S, max_retries=MAX_RETRIES
+        api_key=api_key.get_secret_value(), timeout=REQUEST_TIMEOUT, max_retries=MAX_RETRIES
     )
 
 

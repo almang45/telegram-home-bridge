@@ -8,6 +8,7 @@ from pathlib import Path
 from bridge.storage.db import MIGRATIONS_DIR, open_db
 
 CORE_MIGRATIONS = MIGRATIONS_DIR / "core"
+CORE_DB = "core.db"
 
 
 class CoreRepository:
@@ -16,7 +17,7 @@ class CoreRepository:
 
     @classmethod
     def open(cls, data_dir: Path) -> "CoreRepository":
-        return cls(open_db(data_dir / "core.db", CORE_MIGRATIONS))
+        return cls(open_db(data_dir / CORE_DB, CORE_MIGRATIONS))
 
     def close(self) -> None:
         self._conn.close()

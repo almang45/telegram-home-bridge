@@ -9,6 +9,12 @@ import pytest
 from pydantic import BaseModel, SecretStr
 
 from bridge.core.model import (
+    DEFAULT_MAX_TOKENS,
+    MAX_RETRIES,
+    REQUEST_TIMEOUT,
+    SDK_INITIAL_RETRY_DELAY_S,
+    SDK_MAX_RETRY_DELAY_S,
+    WORST_CASE_S,
     AnthropicModelClient,
     Image,
     MaxTokensError,
@@ -162,4 +168,24 @@ async def test_real_client_cannot_reach_network() -> None:
 def test_build_anthropic_uses_secret() -> None:
     sdk = build_anthropic(SecretStr("sk-ant-fake"))
     assert sdk.api_key == "sk-ant-fake"
-    assert sdk.max_retries == 4
+    assert sdk.max_retries == MAX_RETRIES == 2
+    assert sdk.timeout == REQUEST_TIMEOUT
+    assert isinstance(sdk.timeout, anthropic.Timeout)
+    assert sdk.timeout.read == 40.0
+    assert sdk.timeout.connect == 5.0
+
+
+def test_worst_case_budget_covers_every_attempt_and_backoff() -> None:
+    # 3 attempts x (5 pool + 5 connect + 5 write + 40 read) + 0.5 s + 1.0 s backoff
+    assert WORST_CASE_S == 166.5
+
+
+def test_backoff_mirror_matches_sdk() -> None:
+    from anthropic import _constants  # noqa: PLC0415
+
+    assert _constants.INITIAL_RETRY_DELAY == SDK_INITIAL_RETRY_DELAY_S
+    assert _constants.MAX_RETRY_DELAY == SDK_MAX_RETRY_DELAY_S
+
+
+def test_max_tokens_sized_for_structured_output() -> None:
+    assert DEFAULT_MAX_TOKENS <= 4096
