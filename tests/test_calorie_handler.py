@@ -337,11 +337,70 @@ async def test_one_model_call_per_message(make_env: Callable[..., Env]) -> None:
     assert len(env.model.calls) == 3
 
 
-async def test_messages_without_photo_are_ignored_for_now(make_env: Callable[..., Env]) -> None:
-    env = make_env()
-    inc = from_update(make_update(1, text=None))
+# --- #19: text logging ---
+
+
+def text(update_id: int, body: str | None) -> Incoming:
+    inc = from_update(make_update(update_id, text=body, date=int(NOON_WIB.timestamp())))
     assert inc is not None
-    assert await env.handler.handle_message(inc) == []
+    return inc
+
+
+async def test_text_meal_gives_items_with_grams_and_kcal(make_env: Callable[..., Env]) -> None:
+    env = make_env(
+        meal_payload(
+            item("nasi goreng", 300, 520),
+            item("telur ceplok", 50, 90),
+            assumptions=["1 piring nasi goreng = 300 g", "1 telur ceplok = 50 g, 1 sdt minyak"],
+        )
+    )
+    reply = only_reply(
+        await env.handler.handle_message(text(1, "nasi goreng 1 piring, telur ceplok 1"))
+    )
+    [call] = env.model.calls
+    assert call.images == ()
+    assert "<user_text>\nnasi goreng 1 piring, telur ceplok 1\n</user_text>" in call.prompt
+    assert call.schema is env.handler._schema
+    lines = reply.text.splitlines()
+    assert lines[1:3] == ["• nasi goreng — 300 g — 520 kkal", "• telur ceplok — 50 g — 90 kkal"]
+    assert "- 1 piring nasi goreng = 300 g" in lines
+    assert [b.label for b in reply.buttons] == ["Simpan", "Koreksi", "Batal"]
+    meal = env.repo.meal_by_source(10)
+    assert meal is not None
+    assert (len(meal.items), meal.photo_file_id, meal.status) == (2, None, "pending")
+
+
+async def test_text_and_photo_share_prompt_and_schema(make_env: Callable[..., Env]) -> None:
+    env = make_env(meal_payload(), meal_payload())
+    await env.handler.handle_message(text(1, "soto 1 mangkuk"))
+    await env.handler.handle_message(photo(2, caption="soto 1 mangkuk"))
+    by_text, by_photo = env.model.calls
+    assert by_text.schema is by_photo.schema
+    assert by_text.system == by_photo.system
+    assert "1 centong nasi = 100 g" in by_text.system
+    assert len(by_photo.images) == 1
+
+
+async def test_text_meal_buttons_work_like_photo(make_env: Callable[..., Env]) -> None:
+    env = make_env(meal_payload())
+    reply = only_reply(await env.handler.handle_message(text(1, "bakso 1 mangkuk")))
+    out = await env.handler.handle_callback(press(2, reply.buttons[0].data))
+    assert out[0] == Notice(render.SAVED_NOTICE)
+
+
+@pytest.mark.parametrize("body", [None, "   "])
+async def test_empty_message_is_ignored(make_env: Callable[..., Env], body: str | None) -> None:
+    env = make_env()
+    assert await env.handler.handle_message(text(1, body)) == []
+    assert env.model.calls == []
+
+
+async def test_command_gets_fixed_reply_without_model_call(make_env: Callable[..., Env]) -> None:
+    env = make_env()
+    assert await env.handler.handle_message(text(1, "/start@bot")) == [
+        Reply(render.OUT_OF_SCOPE_TEXT, 10)
+    ]
+    assert env.model.calls == []
 
 
 def test_db_is_required(tmp_path: Path) -> None:

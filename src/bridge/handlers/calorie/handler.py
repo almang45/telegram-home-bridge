@@ -60,8 +60,12 @@ class CalorieHandler:
         if message.user_id is None or message.message_id is None:
             return []
         has_media = bool(message.photos) or message.document is not None
-        if not has_media:
+        text = (message.text or "").strip()
+        if not has_media and not text:
             return []
+        if not has_media and text.startswith("/"):
+            # Commands are not meals; answered without spending a model call.
+            return [Reply(render.OUT_OF_SCOPE_TEXT, message.message_id)]
         user = self._repo.ensure_user(
             message.user_id,
             message.user_name,
