@@ -65,6 +65,7 @@ async def test_adapter_calls_bot_api() -> None:
     bot = Bot(TOKEN, request=request, get_updates_request=request)
     tg = PtbTelegram(bot)
     async with bot:
+        assert tg.bot_username == "b"  # from getMe during initialize
         assert await tg.get_updates(offset=7, timeout=1) == ()
         await tg.send(-1, 3, Reply("hello", reply_to_message_id=9))
         await tg.send(-1, None, Reply("plain"))

@@ -101,9 +101,11 @@ class CalorieHandler:
 
     async def _command(self, message: Incoming, user: User, text: str) -> Sequence[Outgoing]:
         head, _, arg = text.partition(" ")
-        # shortcut: "/cmd@otherbot" is treated as ours; check the bot username if a group ever
-        # has a second bot answering the same command names.
-        name = head[1:].partition("@")[0].lower()
+        name, _, addressee = head[1:].partition("@")
+        if addressee and addressee.casefold() != (self._deps.bot_username or "").casefold():
+            # "/cmd@otherbot" belongs to another bot in the group.
+            return []
+        name = name.lower()
         run = self._commands.get(name)
         if run is None:
             return [Reply(render.OUT_OF_SCOPE_TEXT, message.message_id)]

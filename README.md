@@ -106,7 +106,8 @@ A group with `handler: calorie` logs meals per person from a photo, an album or 
 
 Answered from the group's database only, never with a model call. At start the bot registers
 them with `setMyCommands` scoped to each calorie group's chat (a failure is logged and the bot
-runs on without the menu). Any other `/command` gets the fixed out-of-scope reply.
+runs on without the menu). Any other `/command` gets the fixed out-of-scope reply; a command
+addressed to another bot (`/today@other_bot`) is ignored.
 
 | Command | Effect |
 |---|---|

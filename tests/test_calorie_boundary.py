@@ -346,6 +346,7 @@ def test_handler_deps_offer_no_core_storage() -> None:
         "model",
         "data_dir",
         "files",
+        "bot_username",
     }
 
 
