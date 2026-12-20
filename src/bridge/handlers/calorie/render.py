@@ -5,9 +5,9 @@ from datetime import date
 from zoneinfo import ZoneInfo
 
 from bridge.core.updates import Button, Command
-from bridge.handlers.calorie.estimate import ClarifyTopic
+from bridge.handlers.calorie.estimate import ClarifyTopic, one_line
 from bridge.handlers.calorie.photos import RejectReason
-from bridge.storage.calorie_repo import Meal, Preset
+from bridge.storage.calorie_repo import Meal, Preset, User
 
 MAX_ITEMS_SHOWN = 12
 # Item names per meal on one /today line.
@@ -16,6 +16,8 @@ MAX_NAMES_PER_LINE = 3
 TARGET_MIN_KCAL = 1000
 TARGET_MAX_KCAL = 5000
 PRESET_NAME_MAX = 32
+MAX_RECAP_NAME = 32
+UNNAMED_USER = "Tanpa nama"
 _WEEKDAYS = ("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")
 
 COMMANDS = (
@@ -63,12 +65,16 @@ CLARIFY_TEXT: dict[ClarifyTopic, str] = {
 
 SAVED_NOTICE = "Tersimpan."
 CANCELLED_NOTICE = "Dibatalkan."
-CORRECT_NOTICE = "Silakan kirim ulang."
+CORRECT_NOTICE = 'Balas (reply) pesan ini dengan koreksinya, misalnya "nasinya cuma 100 g".'
 
 CANCELLED_TEXT = "🗑️ Dibatalkan, tidak dicatat."
-CORRECT_TEXT = (
-    "✏️ Dibatalkan untuk dikoreksi. Kirim ulang foto atau tulis makanannya dengan porsi yang "
-    'benar, misalnya "nasi 1 piring, ayam goreng 1 potong".'
+CORRECTED_HEADER = "✏️ Dikoreksi"
+CORRECTED_TEXT = "✏️ Catatan diperbarui."
+NOT_OWNER_CORRECT_TEXT = "Hanya pemilik catatan ini yang bisa mengoreksinya."
+# Not CLARIFY_TEXT: that says "send again", which would log the correction as a new meal.
+CORRECT_CLARIFY_TEXT = (
+    "Aku kurang yakin dengan koreksinya, catatan belum diubah. Balas (reply) lagi pesan "
+    'catatan makanannya dengan koreksi yang lebih jelas, misalnya "nasinya cuma 100 g".'
 )
 SAVED_HEADER = "✅ Tersimpan"
 AUTO_SAVED_HEADER = "✅ Tersimpan otomatis"
@@ -257,4 +263,31 @@ def presets_text(presets: Sequence[Preset]) -> str:
     lines = ["⭐ Presetmu"]
     lines += [f"• {p.name} — {number(p.total_kcal)} kkal" for p in presets]
     lines.append("Catat dengan /eat <nama>, hapus dengan /delpreset <nama>.")
+    return "\n".join(lines)
+
+
+def recap_text(day: date, users: Sequence[tuple[User, Sequence[Meal]]]) -> str:
+    """One message for the group; names are Telegram first names flattened to one line."""
+    if not any(meals for _, meals in users):
+        return (
+            f"📝 Belum ada catatan makan untuk {_day(day)}. Kirim foto atau tulis makananmu"
+            " supaya tercatat."
+        )
+    lines = [f"📊 Rekap {_day(day)}"]
+    for user, meals in users:
+        name = one_line(user.name or "", MAX_RECAP_NAME) or UNNAMED_USER
+        if not meals:
+            lines.append(f"• {name}: belum ada catatan, jangan lupa dicatat.")
+            continue
+        total = sum(m.total_kcal for m in meals)
+        target = user.daily_target_kcal
+        lines.append(
+            f"• {name}: {number(total)} / {number(target)} kkal"
+            f" ({_balance(total, target)} kkal), {len(meals)} catatan"
+        )
+        lines.append(
+            f"  Protein {number(sum(m.protein_g for m in meals))} g"
+            f" · Karbo {number(sum(m.carbs_g for m in meals))} g"
+            f" · Lemak {number(sum(m.fat_g for m in meals))} g"
+        )
     return "\n".join(lines)

@@ -88,7 +88,15 @@ A group with `handler: calorie` logs meals per person from a photo, an album or 
 - The reply lists the items, total, macros, assumptions, today's total in the user's time zone
   and what is left of the daily target, with **Simpan / Koreksi / Batal** buttons. Only the
   person who sent the meal can press them; the message is edited afterwards so they are gone.
-  Koreksi and Batal soft-delete the meal (send it again with the right portion to correct it).
+  Batal soft-deletes the meal; Koreksi only explains how to correct (below) and keeps it.
+- **Correction:** a text reply to the bot's meal message (e.g. `nasinya cuma 100g`) re-estimates
+  that meal with one model call from its stored items plus the reply as data; the photo is not
+  downloaded or sent again. The same row is updated and saved, its old values are appended to
+  `meals.history`, and the bot message is edited (header "Dikoreksi", new day total). Only the
+  meal's owner can correct it; `out_of_scope` or a model error leave the meal unchanged with the
+  usual fixed reply, and a low confidence leaves it unchanged and asks for another reply to the
+  meal message. A photo reply, a reply to a cancelled meal, or a reply to any other message, is
+  logged as a new meal.
   Meals nobody confirms are saved after `auto_confirm_after_min`; a meal whose reply never
   reached the chat is dropped instead, and never counts in "Hari ini" (a replay after a crash
   offers it again with fresh buttons). Auto-confirm only touches meals of the group's current chat. A button only works on
@@ -101,6 +109,20 @@ A group with `handler: calorie` logs meals per person from a photo, an album or 
 - Data lives in the group's own `db` file (required, one per group): `users` (target and time
   zone, created on the first message with `daily_target_kcal` and the group's `tz`), `meals`
   and `presets`. The handler has no access to `core.db` or other handlers' files.
+
+### Daily recap
+
+At `calorie.recap_at` (default `"21:00"`, the group's `tz`; `null` turns it off) the bot posts
+one message to the group: per user still in `allowed_users` the day's total against their target (sisa/lebih), macros
+and the number of meals; a user without meals gets a one-line reminder, and a day nobody logged
+gets a short reminder instead of an empty recap. No model call. The job checks every minute
+for the latest due day (today after `recap_at`, else yesterday) and records it in `recaps`
+once the message reached the chat: a machine that was off at recap time sends that recap once
+on its first check after start, a restart never sends it again, and a failed send is retried
+on the next check. Only the latest due day is caught up. On the very first check (no recap
+recorded yet) the latest due day is only marked as sent, so a fresh install never posts a recap
+for a day it was not running. If the bot was removed from the group (Forbidden) the recap is
+retried every minute, but the failure is logged at most once a day per chat.
 
 ### Commands
 

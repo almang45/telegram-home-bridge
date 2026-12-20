@@ -217,20 +217,11 @@ async def test_save_confirms_and_edits_away_the_buttons(make_env: Callable[..., 
     assert m.status == "confirmed"
 
 
-@pytest.mark.parametrize(
-    ("button", "notice", "text"),
-    [
-        (1, render.CORRECT_NOTICE, render.CORRECT_TEXT),
-        (2, render.CANCELLED_NOTICE, render.CANCELLED_TEXT),
-    ],
-)
-async def test_correct_and_cancel_soft_delete(
-    make_env: Callable[..., Env], button: int, notice: str, text: str
-) -> None:
+async def test_cancel_soft_deletes(make_env: Callable[..., Env]) -> None:
     env = make_env(meal_payload(item(kcal=500)), meal_payload(item(kcal=200)))
     first = only_reply(await env.handler.handle_message(photo(1)))
-    out = await env.handler.handle_callback(press(2, first.buttons[button].data))
-    assert out == [Notice(notice), Edit(500, text)]
+    out = await env.handler.handle_callback(press(2, first.buttons[2].data))
+    assert out == [Notice(render.CANCELLED_NOTICE), Edit(500, render.CANCELLED_TEXT)]
     meal = env.repo.meal_by_source(GROUP_A, 10)
     assert meal is not None
     assert meal.status == "deleted"
@@ -250,7 +241,7 @@ async def test_stale_pending_meals_are_auto_confirmed(make_env: Callable[..., En
     env = make_env(meal_payload(), meal_payload(), calorie={"auto_confirm_after_min": 5})
     only_reply(await env.handler.handle_message(photo(1)), sent_as=601)
     await env.handler.handle_message(photo(2))  # its reply never went out
-    [job] = env.handler.scheduled_jobs()
+    job, _recap = env.handler.scheduled_jobs()
     assert job.every == timedelta(minutes=1)
     env.clock.now += timedelta(minutes=4)
     assert await job.run() == []
@@ -307,15 +298,19 @@ async def test_button_on_another_message_is_rejected(make_env: Callable[..., Env
     assert m.status == "pending"
 
 
-async def test_second_press_after_correct_keeps_the_correction_text(
+async def test_correct_button_explains_reply_and_keeps_the_meal(
     make_env: Callable[..., Env],
 ) -> None:
     env = make_env(meal_payload())
     reply = only_reply(await env.handler.handle_message(photo(1)))
-    first = await env.handler.handle_callback(press(2, reply.buttons[1].data))
-    assert first == [Notice(render.CORRECT_NOTICE), Edit(500, render.CORRECT_TEXT)]
-    again = await env.handler.handle_callback(press(3, reply.buttons[1].data))
-    assert again == [Notice(render.ALREADY_DONE_TEXT), Edit(500, render.CORRECT_TEXT)]
+    for update_id in (2, 3):
+        out = await env.handler.handle_callback(press(update_id, reply.buttons[1].data))
+        assert out == [Notice(render.CORRECT_NOTICE)]
+    assert (m := env.repo.meal_by_source(GROUP_A, 10)) is not None
+    assert m.status == "pending"
+    # The buttons still work afterwards.
+    saved = await env.handler.handle_callback(press(4, reply.buttons[0].data))
+    assert saved[0] == Notice(render.SAVED_NOTICE)
 
 
 async def test_pending_header_shows_configured_timeout(make_env: Callable[..., Env]) -> None:

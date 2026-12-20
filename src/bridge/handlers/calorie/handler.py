@@ -4,7 +4,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from bridge.core.config import ConfigError
@@ -19,11 +19,13 @@ from bridge.handlers.calorie.estimate import (
     configured_intents,
     decide,
     estimate,
+    estimate_correction,
     estimate_schema,
 )
 from bridge.handlers.calorie.photos import PhotoError, fetch
 from bridge.storage.calorie_repo import (
     CalorieRepository,
+    Correction,
     Meal,
     MealStatus,
     NewMeal,
@@ -34,13 +36,15 @@ from bridge.storage.calorie_repo import (
 log = logging.getLogger(__name__)
 
 AUTO_CONFIRM_EVERY = timedelta(minutes=1)
+# Checked every minute rather than slept until the time: a recap missed while the machine
+# was off goes out on the first check after start, with no extra scheduler state.
+RECAP_EVERY = timedelta(minutes=1)
 WEEK_DAYS = 7
 _CommandFn = Callable[[Incoming, User, str], Awaitable[Sequence[Outgoing]]]
 _PRESET_NAME = re.compile(rf"^[a-z0-9][a-z0-9_-]{{0,{render.PRESET_NAME_MAX - 1}}}$")
 
 _ACTION_STATUS: dict[str, MealStatus] = {
     render.ACTION_SAVE: "confirmed",
-    render.ACTION_CORRECT: "deleted",
     render.ACTION_CANCEL: "deleted",
 }
 
@@ -58,6 +62,8 @@ class CalorieHandler:
         self._settings = group.calorie
         self._schema = estimate_schema(configured_intents(group))
         self._model_id = deps.config.model_for(group)
+        recap_at = self._settings.recap_at
+        self._recap_at = None if recap_at is None else time.fromisoformat(recap_at)
         self._now = now
         # Its own file only: the handler never sees core.db or another handler's database.
         self._repo = CalorieRepository.open(group.db)
@@ -88,6 +94,10 @@ class CalorieHandler:
         if not has_media and text.startswith("/"):
             # Commands are answered from the database alone, never with a model call.
             return await self._command(message, user, text)
+        replied = self._replied_bot_meal(message)
+        # A reply to a cancelled meal has nothing to correct: it is logged as a new meal.
+        if replied is not None and replied.status != "deleted" and not has_media:
+            return await self._correct(message, user, replied, text)
         stored = self._repo.meal_by_source(message.chat_id, message.message_id)
         if stored is not None and self._repo.revive_unseen(stored.id, self._now()):
             # Auto-confirm dropped it because its reply never went out: offer it again, fresh.
@@ -255,6 +265,77 @@ class CalorieHandler:
             return [Reply(render.preset_missing_text(name), message.message_id)]
         return [Reply(render.preset_deleted_text(name), message.message_id)]
 
+    def _replied_bot_meal(self, message: Incoming) -> Meal | None:
+        if message.reply_to_message_id is None:
+            return None
+        return self._repo.meal_by_bot_message(message.chat_id, message.reply_to_message_id)
+
+    async def _correct(
+        self, message: Incoming, user: User, meal: Meal, text: str
+    ) -> Sequence[Outgoing]:
+        """A text reply to a meal's bot message: one model call, the same row updated."""
+        reply_to = message.message_id
+        if reply_to is None or meal.bot_message_id is None:
+            return []
+        if meal.telegram_id != user.telegram_id:
+            log.info("calorie.correction_rejected", extra={"reason": "not_owner"})
+            return [Reply(render.NOT_OWNER_CORRECT_TEXT, reply_to)]
+        if self._repo.corrected_by(meal.id, reply_to):
+            # Replayed after a crash between saving and completing: no second model call.
+            log.info("calorie.replayed", extra={"meal_id": meal.id})
+            return self._corrected(meal, user, reply_to)
+        return await self._apply_correction(meal, user, text, reply_to)
+
+    async def _apply_correction(
+        self, meal: Meal, user: User, text: str, reply_to: int
+    ) -> Sequence[Outgoing]:
+        try:
+            est = await estimate_correction(
+                self._deps.model,
+                model_id=self._model_id,
+                schema=self._schema,
+                items=meal.items,
+                text=text,
+            )
+        except ModelError as exc:
+            log.warning("calorie.estimate_failed", extra={"error": type(exc).__name__})
+            return [Reply(render.ESTIMATE_FAILED_TEXT, reply_to)]
+        decision = decide(est, self._settings.min_confidence)
+        log.info(
+            "calorie.correction_estimated",
+            extra={"decision": type(decision).__name__, "items": len(est.items)},
+        )
+        match decision:
+            case OutOfScope():
+                return [Reply(render.OUT_OF_SCOPE_TEXT, reply_to)]
+            case Clarify():
+                return [Reply(render.CORRECT_CLARIFY_TEXT, reply_to)]
+            case MealDraft():
+                fix = Correction(
+                    items=decision.items,
+                    assumptions=decision.assumptions,
+                    total_kcal=decision.total_kcal,
+                    protein_g=decision.protein_g,
+                    carbs_g=decision.carbs_g,
+                    fat_g=decision.fat_g,
+                    confidence=decision.confidence,
+                    by_message_id=reply_to,
+                )
+                corrected = self._repo.correct_meal(meal.id, fix, self._now())
+                if corrected is None:
+                    # Cancelled while the model was answering.
+                    return [Reply(render.ALREADY_DONE_TEXT, reply_to)]
+                log.info("calorie.meal_corrected", extra={"meal_id": meal.id})
+                return self._corrected(corrected, user, reply_to)
+
+    def _corrected(self, meal: Meal, user: User, reply_to: int) -> Sequence[Outgoing]:
+        if meal.bot_message_id is None:
+            raise LookupError("corrected meal without a bot message")
+        return [
+            Edit(meal.bot_message_id, self._text(meal, user, render.CORRECTED_HEADER)),
+            Reply(render.CORRECTED_TEXT, reply_to),
+        ]
+
     async def _estimate_reply(self, message: Incoming, user: User, reply_to: int) -> Reply:
         """The message's single model call, and the reply rendered from its outcome."""
         try:
@@ -358,27 +439,22 @@ class CalorieHandler:
             log.info("calorie.callback_rejected", extra={"reason": "not_owner"})
             return [Notice(render.NOT_OWNER_TEXT)]
         action = parsed[0]
+        if action == render.ACTION_CORRECT:
+            # Corrections are replies to the meal's message; the button only says how.
+            return [Notice(render.CORRECT_NOTICE)]
         status = _ACTION_STATUS[action]
         if not self._repo.set_status(meal.id, status, expected="pending"):
             current = self._repo.meal(meal.id) or meal
-            return self._already_done(callback.message_id, current, action)
+            return self._already_done(callback.message_id, current)
         log.info("calorie.meal_updated", extra={"meal_id": meal.id, "status": status})
         updated = replace(meal, status=status)
-        if action == render.ACTION_CORRECT:
-            return [
-                Notice(render.ACTION_NOTICE[action]),
-                Edit(callback.message_id, render.CORRECT_TEXT),
-            ]
         return [
             Notice(render.ACTION_NOTICE[action]),
             self._final_edit(callback.message_id, updated),
         ]
 
-    def _already_done(self, message_id: int, current: Meal, action: str) -> Sequence[Outgoing]:
+    def _already_done(self, message_id: int, current: Meal) -> Sequence[Outgoing]:
         # Refreshed every time, so buttons left by a failed edit go away on the next press.
-        if current.status == "deleted" and action == render.ACTION_CORRECT:
-            # A second Koreksi keeps the correction prompt instead of turning it into "cancelled".
-            return [Notice(render.ALREADY_DONE_TEXT), Edit(message_id, render.CORRECT_TEXT)]
         return [Notice(render.ALREADY_DONE_TEXT), self._final_edit(message_id, current)]
 
     def _final_edit(self, message_id: int, meal: Meal, header: str = render.SAVED_HEADER) -> Edit:
@@ -390,7 +466,38 @@ class CalorieHandler:
         return Edit(message_id, self._text(meal, user, header))
 
     def scheduled_jobs(self) -> Sequence[ScheduledJob]:
-        return (ScheduledJob("auto_confirm", AUTO_CONFIRM_EVERY, self.auto_confirm),)
+        jobs = [ScheduledJob("auto_confirm", AUTO_CONFIRM_EVERY, self.auto_confirm)]
+        if self._recap_at is not None:
+            jobs.append(ScheduledJob("recap", RECAP_EVERY, self.recap))
+        return jobs
+
+    async def recap(self) -> Sequence[Outgoing]:
+        """The latest due day's recap, once: marked sent only after it reached the chat."""
+        if self._recap_at is None:
+            return []
+        local = self._now().astimezone(ZoneInfo(self._deps.group.tz))
+        day = local.date() if local.time() >= self._recap_at else local.date() - timedelta(days=1)
+        if not self._repo.any_recap_sent():
+            # First run: the group never expected a recap for a day before the bot had one.
+            self._repo.mark_recap_sent(day, self._now())
+            log.info("calorie.recap_seeded")
+            return []
+        if self._repo.recap_sent(day):
+            return []
+        allowed = set(self._deps.group.allowed_users)
+        users = [u for u in self._repo.users() if u.telegram_id in allowed]
+        if not users:
+            return []
+        per_user = [
+            (u, self._repo.counted_meals(u.telegram_id, day, day, ZoneInfo(u.tz))) for u in users
+        ]
+        log.info("calorie.recap", extra={"users": len(users)})
+        return [
+            Reply(
+                render.recap_text(day, per_user),
+                on_sent=lambda _message_id: self._repo.mark_recap_sent(day, self._now()),
+            )
+        ]
 
     def commands(self) -> Sequence[Command]:
         return render.COMMANDS
