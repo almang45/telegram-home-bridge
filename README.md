@@ -38,12 +38,14 @@ Status: M2 (calorie MVP). Long polling, allowlist, per-chat queues, the `echo` h
    waits behind a model call; they only touch the handler's own database.
    An album (media group) arrives as one update per photo or file. The first part takes its
    place in the queue and later parts join it; once the worker picks the album up it waits until
-   1.5 s pass without a new part (or 10 parts arrived), so a full queue or a long model call ahead
-   of it never splits it. The handler then sees one message with every photo and document and
-   the first caption. All parts are completed together, and parts left in the inbox by a crash
-   are merged again on replay. A part that arrives after the album closed is handled as a
-   message of its own. If the first part is rate limited, the album's later parts are dropped
-   too.
+   1.5 s pass without a new part (or 10 parts arrived). The window does not run out while intake
+   waits for room in any chat's full queue, and starts over once intake moves again, so neither a
+   full queue nor a long model call ahead of it splits it. The handler then sees one message with
+   every photo and document and the first caption. All parts are completed in one transaction,
+   and parts left in the inbox by a crash are merged again on replay. A part that reaches the bot
+   more than 1.5 s after the previous one, with intake free, is handled as a message of its own.
+   If the first part is rate limited, the album's later parts are dropped too, under the same
+   window.
 4. The handler runs with a timeout; a daily model-call cap per group is enforced before the API.
 5. The update is marked processed *before* the reply is sent: a crash costs at most one reply,
    never a duplicate. Unfinished inbox entries are replayed in order on the next start; one that

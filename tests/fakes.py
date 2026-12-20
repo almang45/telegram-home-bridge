@@ -239,7 +239,8 @@ class CarefulHandler(ModelHandler):
 
 class PhotoCountHandler(EchoHandler):
     async def handle_message(self, message: Incoming) -> Sequence[Outgoing]:
-        return [Reply(f"photos={len(message.photos)} text={message.text}")]
+        docs = f" documents={len(message.documents)}" if message.documents else ""
+        return [Reply(f"photos={len(message.photos)} text={message.text}{docs}")]
 
 
 class OutgoingHandler(EchoHandler):

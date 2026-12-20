@@ -3,7 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -18,6 +18,7 @@ from bridge.handlers.base import HandlerDeps
 from bridge.handlers.calorie import render
 from bridge.handlers.calorie.estimate import ClarifyTopic
 from bridge.handlers.calorie.handler import CalorieHandler
+from bridge.handlers.calorie.photos import RejectReason
 from bridge.storage.calorie_repo import CalorieRepository
 from bridge.storage.core_repo import CoreRepository
 from tests.fakes import (
@@ -507,3 +508,7 @@ async def test_bridge_flow_with_album_and_buttons(
     assert meal is not None
     assert (meal.status, meal.bot_message_id) == ("confirmed", sent_id)
     await bridge.drain(1)
+
+
+def test_every_photo_rejection_has_a_reply() -> None:
+    assert set(render.PHOTO_TEXT) == set(get_args(RejectReason))

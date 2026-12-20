@@ -9,7 +9,7 @@ from typing import Literal
 from PIL import Image as PILImage
 from PIL import ImageOps
 
-from bridge.core.model import Image
+from bridge.core.model import PHOTO_BUDGET_S, Image
 from bridge.core.telegram_api import DownloadError, FileSource, FileTooLargeError
 from bridge.core.updates import Incoming, PhotoSize
 
@@ -19,14 +19,11 @@ MAX_PIXELS = 40_000_000
 ALLOWED_MIME_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 _DECODERS = ("JPEG", "PNG", "WEBP")
 JPEG_QUALITY = 85
-# Download and decode of all photos together; leaves the model client's worst case (226.5 s)
-# inside the 270 s message timeout.
-PHOTO_BUDGET_S = 30.0
 
 # Pillow's own guard as a second line: it raises past twice this many pixels.
 PILImage.MAX_IMAGE_PIXELS = MAX_PIXELS
 
-RejectReason = Literal["not_image", "too_large", "unreadable", "download_failed"]
+RejectReason = Literal["not_image", "too_large", "unreadable", "download_failed", "too_slow"]
 
 
 class PhotoError(Exception):
@@ -105,6 +102,9 @@ async def fetch(files: FileSource, message: Incoming, max_side: int) -> Photos:
                 images.append(await asyncio.to_thread(preprocess, blob, max_side))
     except FileTooLargeError as exc:
         raise PhotoError("too_large") from exc
-    except (DownloadError, TimeoutError) as exc:
+    except DownloadError as exc:
         raise PhotoError("download_failed") from exc
+    except TimeoutError as exc:
+        # Slow download or slow decode alike: the photos did not fit the budget.
+        raise PhotoError("too_slow") from exc
     return Photos(tuple(images), file_ids[0] if file_ids else None)
