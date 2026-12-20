@@ -30,5 +30,5 @@ def test_routes_by_chat_and_topic(tmp_path: Path, core_repo: CoreRepository) -> 
     assert not router.knows_chat(-5)
 
 
-def test_registry_names_echo() -> None:
-    assert set(REGISTRY) == {"echo"}
+def test_registry_names_handlers() -> None:
+    assert set(REGISTRY) == {"calorie", "echo"}

@@ -9,6 +9,7 @@ import pytest
 from telegram.error import InvalidToken
 
 from bridge import main as bridge_main
+from bridge.core.config import ConfigError
 from bridge.core.logging import configure_logging
 from bridge.storage import core_repo
 from tests.fakes import FakeModelClient, FakeTelegram, make_update
@@ -148,3 +149,15 @@ def test_runtime_error_exits_with_runtime_code(
     with pytest.raises(SystemExit) as exc:
         bridge_main.main()
     assert exc.value.code == bridge_main.EXIT_RUNTIME
+
+
+def test_handler_config_error_exits_with_config_code(
+    env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fake_serve(*args: object) -> None:
+        raise ConfigError("groups.g.db: required for the calorie handler")
+
+    monkeypatch.setattr(bridge_main, "serve", fake_serve)
+    with pytest.raises(SystemExit) as exc:
+        bridge_main.main()
+    assert exc.value.code == bridge_main.EXIT_CONFIG

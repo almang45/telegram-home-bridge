@@ -1,7 +1,7 @@
 """Telegram updates reduced to the fields handlers need, so handlers never depend on the SDK."""
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
@@ -54,9 +54,38 @@ class Incoming:
 
 
 @dataclass(frozen=True)
+class Button:
+    label: str
+    data: str  # callback_data; the Bot API allows at most 64 bytes
+
+
+@dataclass(frozen=True)
 class Reply:
+    """A new message; replies are plain text, so nothing in `text` is parsed as markup."""
+
     text: str
     reply_to_message_id: int | None = None
+    buttons: tuple[Button, ...] = ()
+    # Gets the sent message's id (to edit it later); not called when sending failed.
+    on_sent: Callable[[int], None] | None = field(default=None, compare=False)
+
+
+@dataclass(frozen=True)
+class Edit:
+    """Replace a bot message's text and drop its buttons, so they cannot be pressed again."""
+
+    message_id: int
+    text: str
+
+
+@dataclass(frozen=True)
+class Notice:
+    """Short popup answering the button press being handled, instead of a chat message."""
+
+    text: str
+
+
+Outgoing = Reply | Edit | Notice
 
 
 def from_update(update: Update) -> Incoming | None:

@@ -9,14 +9,15 @@ from typing import Protocol
 from bridge.core.config import AppConfig, Group
 from bridge.core.model import ModelClient
 from bridge.core.telegram_api import FileSource
-from bridge.core.updates import Incoming, Reply
+from bridge.core.updates import Incoming, Outgoing
 
 
 @dataclass(frozen=True)
 class ScheduledJob:
     name: str
     every: timedelta
-    run: Callable[[], Awaitable[Sequence[Reply]]]
+    # Output goes to the group's chat (and topic); Notice has no button press to answer here.
+    run: Callable[[], Awaitable[Sequence[Outgoing]]]
 
 
 @dataclass(frozen=True)
@@ -29,9 +30,9 @@ class HandlerDeps:
 
 
 class Handler(Protocol):
-    async def handle_message(self, message: Incoming) -> Sequence[Reply]: ...
+    async def handle_message(self, message: Incoming) -> Sequence[Outgoing]: ...
 
-    async def handle_callback(self, callback: Incoming) -> Sequence[Reply]: ...
+    async def handle_callback(self, callback: Incoming) -> Sequence[Outgoing]: ...
 
     def scheduled_jobs(self) -> Sequence[ScheduledJob]: ...
 

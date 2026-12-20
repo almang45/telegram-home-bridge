@@ -1,6 +1,6 @@
 import sqlite3
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -104,3 +104,21 @@ def test_meals_between_spans_local_days(repo: CalorieRepository) -> None:
 def test_naive_timestamps_rejected(repo: CalorieRepository) -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         repo.add_meal(meal(1, datetime(2026, 12, 20, 12, 0)), NOW)
+
+
+def test_confirm_stale_only_touches_old_pending(repo: CalorieRepository) -> None:
+    old = repo.add_meal(meal(1, NOW), NOW - timedelta(hours=1))
+    done = repo.add_meal(meal(2, NOW), NOW - timedelta(hours=1))
+    repo.set_status(done.id, "deleted", expected="pending")
+    fresh = repo.add_meal(meal(3, NOW), NOW)
+    confirmed = repo.confirm_stale(NOW - timedelta(minutes=30))
+    assert [(m.id, m.status) for m in confirmed] == [(old.id, "confirmed")]
+    assert (f := repo.meal(fresh.id)) is not None
+    assert f.status == "pending"
+    assert repo.confirm_stale(NOW - timedelta(minutes=30)) == []
+
+
+def test_user_lookup(repo: CalorieRepository) -> None:
+    assert repo.user(404) is None
+    assert (u := repo.user(1)) is not None
+    assert u.daily_target_kcal == 2000

@@ -6,7 +6,7 @@ from telegram import Bot
 from telegram.request import BaseRequest, RequestData
 
 from bridge.core.telegram_api import DownloadError, FileTooLargeError, PtbTelegram
-from bridge.core.updates import Reply
+from bridge.core.updates import Button, Reply
 
 TOKEN = "123456:fake-token-for-adapter-tests"
 
@@ -49,6 +49,7 @@ class RecordingRequest(BaseRequest):
             "getMe": {"id": 1, "is_bot": True, "first_name": "b", "username": "b"},
             "getUpdates": [],
             "sendMessage": {"message_id": 5, "date": 0, "chat": {"id": -1, "type": "group"}},
+            "editMessageText": {"message_id": 5, "date": 0, "chat": {"id": -1, "type": "group"}},
             "getFile": {
                 "file_id": "f",
                 "file_unique_id": "u",
@@ -69,6 +70,9 @@ async def test_adapter_calls_bot_api() -> None:
         await tg.send(-1, None, Reply("plain"))
         await tg.leave_chat(-1)
         await tg.answer_callback("cb")
+        assert await tg.send(-1, None, Reply("pick", buttons=(Button("Simpan", "cal:s:1"),))) == 5
+        await tg.edit(-1, 5, "done")
+        await tg.answer_callback("cb2", "Tersimpan.")
     calls = dict(request.calls)
     assert calls["getUpdates"]["offset"] == 7
     assert calls["getUpdates"]["allowed_updates"] == ["message", "callback_query"]
@@ -77,7 +81,15 @@ async def test_adapter_calls_bot_api() -> None:
     assert sends[0]["reply_parameters"]["message_id"] == 9
     assert "reply_parameters" not in sends[1]
     assert calls["leaveChat"]["chat_id"] == -1
-    assert calls["answerCallbackQuery"]["callback_query_id"] == "cb"
+    answers = [p for name, p in request.calls if name == "answerCallbackQuery"]
+    assert answers[0]["callback_query_id"] == "cb"
+    assert "text" not in answers[0]
+    assert answers[1]["text"] == "Tersimpan."
+    assert "reply_markup" not in sends[0]
+    keyboard = sends[2]["reply_markup"]["inline_keyboard"]
+    assert keyboard == [[{"text": "Simpan", "callback_data": "cal:s:1"}]]
+    # Editing without reply_markup is what removes the buttons.
+    assert calls["editMessageText"] == {"chat_id": -1, "message_id": 5, "text": "done"}
 
 
 async def test_download_reads_into_memory() -> None:

@@ -16,7 +16,8 @@ from bridge.core.limits import DailyLimitError, Throttle, UserRateLimiter
 from bridge.core.logging import log_context, new_correlation_id
 from bridge.core.router import Route, Router
 from bridge.core.telegram_api import TelegramAPI
-from bridge.core.updates import Incoming, Reply, from_update
+from bridge.core.updates import Edit, Incoming, Notice, Outgoing, Reply, from_update
+from bridge.handlers.base import ScheduledJob
 from bridge.storage.core_repo import CoreRepository
 
 log = logging.getLogger(__name__)
@@ -102,6 +103,7 @@ class Bridge:
         self._queues: dict[tuple[int, int | None], asyncio.Queue[_Job]] = {}
         self._workers: dict[tuple[int, int | None], asyncio.Task[None]] = {}
         self._albums: dict[AlbumKey, _Album] = {}
+        self._jobs: list[asyncio.Task[None]] = []
         self._draining = False
 
     async def receive(self, updates: Sequence[Update], next_offset: int) -> None:
@@ -293,29 +295,71 @@ class Bridge:
             },
         )
         if inc.callback_id is not None:
-            await self._answer_callback(inc.callback_id)
+            notice = next((r.text for r in replies if isinstance(r, Notice)), None)
+            await self._answer_callback(inc.callback_id, notice)
         await self._send(inc, replies)
 
     def _complete(self, update_id: int) -> None:
         if not self._repo.complete(update_id):
             log.warning("update.already_processed")
 
-    async def _send(self, inc: Incoming, replies: Sequence[Reply]) -> None:
-        for reply in replies:
+    async def _send(self, inc: Incoming, replies: Sequence[Outgoing]) -> None:
+        await self._deliver(inc.chat_id, inc.thread_id, replies)
+
+    async def _deliver(self, chat_id: int, thread_id: int | None, out: Sequence[Outgoing]) -> None:
+        for item in out:
             try:
-                await self._telegram.send(inc.chat_id, inc.thread_id, reply)
+                match item:
+                    case Reply():
+                        message_id = await self._telegram.send(chat_id, thread_id, item)
+                        if item.on_sent is not None:
+                            self._sent(item.on_sent, message_id)
+                    case Edit():
+                        await self._telegram.edit(chat_id, item.message_id, item.text)
+                    case Notice():
+                        pass  # answered together with the callback query
             except TelegramError as exc:
                 # shortcut: no resend; add an outbox with retry if lost replies show up in logs.
                 log.error("reply.failed", extra={"error": type(exc).__name__})
+
+    def _sent(self, hook: Callable[[int], None], message_id: int) -> None:
+        try:
+            hook(message_id)
+        except Exception:
+            # The message is out; a failed bookkeeping hook must not stop the remaining replies.
+            log.exception("reply.on_sent_failed")
+
+    def start_jobs(self) -> None:
+        """Run every handler's scheduled jobs until drain()."""
+        for route in self._router.routes():
+            for job in route.handler.scheduled_jobs():
+                name = f"job-{route.group.name}-{job.name}"
+                self._jobs.append(asyncio.create_task(self._run_job(route, job), name=name))
+
+    async def _run_job(self, route: Route, job: ScheduledJob) -> None:
+        group = route.group
+        while True:
+            await asyncio.sleep(job.every.total_seconds())
+            with log_context(
+                correlation_id=new_correlation_id(), handler=group.handler, job=job.name
+            ):
+                try:
+                    async with asyncio.timeout(self._config.limits.message_timeout_s):
+                        out = await job.run()
+                except Exception:
+                    # Retried on the next tick; one bad run must not end the schedule.
+                    log.exception("job.failed")
+                    continue
+                await self._deliver(group.chat_id, group.thread_id, out)
 
     async def _stop_spinner(self, incoming: Incoming) -> None:
         # A rejected button press is still answered, or the client spins until it times out.
         if incoming.callback_id is not None:
             await self._answer_callback(incoming.callback_id)
 
-    async def _answer_callback(self, callback_id: str) -> None:
+    async def _answer_callback(self, callback_id: str, text: str | None = None) -> None:
         try:
-            await self._telegram.answer_callback(callback_id)
+            await self._telegram.answer_callback(callback_id, text)
         except TelegramError as exc:
             log.error("callback.answer_failed", extra={"error": type(exc).__name__})
 
@@ -334,6 +378,10 @@ class Bridge:
     async def drain(self, grace_s: float) -> bool:
         """Finish in-flight jobs for up to grace_s; queued ones are not started and replay later."""
         self._draining = True
+        # Scheduled work is periodic and idempotent: stopping it mid-run loses nothing.
+        for job in self._jobs:
+            job.cancel()
+        await asyncio.gather(*self._jobs, return_exceptions=True)
         try:
             await asyncio.wait_for(self.join(), timeout=grace_s)
             drained = True

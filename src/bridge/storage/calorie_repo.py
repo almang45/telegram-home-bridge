@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -91,11 +91,17 @@ class CalorieRepository:
             " VALUES (?, ?, ?, ?)",
             (telegram_id, name, default_target_kcal, tz),
         )
+        user = self.user(telegram_id)
+        if user is None:
+            raise RuntimeError("user row missing after insert")
+        return user
+
+    def user(self, telegram_id: int) -> User | None:
         row = self._conn.execute(
             "SELECT telegram_id, name, daily_target_kcal, tz FROM users WHERE telegram_id = ?",
             (telegram_id,),
         ).fetchone()
-        return User(int(row[0]), row[1], int(row[2]), str(row[3]))
+        return None if row is None else User(int(row[0]), row[1], int(row[2]), str(row[3]))
 
     def add_meal(self, meal: NewMeal, now: datetime) -> Meal:
         try:
@@ -148,6 +154,19 @@ class CalorieRepository:
             "UPDATE meals SET status = ? WHERE id = ? AND status = ?", (status, meal_id, expected)
         )
         return cur.rowcount == 1
+
+    def confirm_stale(self, created_before: datetime) -> list[Meal]:
+        """Confirm pending meals created before the cutoff; returns the ones it confirmed."""
+        rows = self._conn.execute(
+            f"{_SELECT} WHERE status = 'pending' AND created_at < ? ORDER BY id",
+            (_utc(created_before),),
+        ).fetchall()
+        stale = [_meal(r) for r in rows]
+        return [
+            replace(m, status="confirmed")
+            for m in stale
+            if self.set_status(m.id, "confirmed", expected="pending")
+        ]
 
     def day_total_kcal(self, telegram_id: int, day: date, tz: ZoneInfo) -> float:
         """Sum of pending and confirmed meals eaten on `day` in the user's time zone."""

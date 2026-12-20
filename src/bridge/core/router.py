@@ -42,6 +42,9 @@ class Router:
             routes[(group.chat_id, group.thread_id)] = Route(group, handler)
         return cls(routes)
 
+    def routes(self) -> tuple[Route, ...]:
+        return tuple(self._routes.values())
+
     def resolve(self, chat_id: int, thread_id: int | None) -> Route | None:
         # A topic-specific route wins; otherwise the whole chat's route applies to every topic.
         return self._routes.get((chat_id, thread_id)) or self._routes.get((chat_id, None))

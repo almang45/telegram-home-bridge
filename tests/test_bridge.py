@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,8 @@ from telegram.error import BadRequest, Forbidden
 from bridge.core import bridge as bridge_mod
 from bridge.core.bridge import Bridge
 from bridge.core.router import Router
+from bridge.core.updates import Edit, Notice, Outgoing, Reply
+from bridge.handlers.base import ScheduledJob
 from bridge.storage.core_repo import CoreRepository
 from tests.fakes import (
     ALICE,
@@ -21,6 +24,7 @@ from tests.fakes import (
     FakeModelClient,
     FakeTelegram,
     GateHandler,
+    OutgoingHandler,
     callback_update,
     group,
     make_config,
@@ -596,3 +600,99 @@ async def test_unfinished_album_replays_as_one_message(
     await asyncio.wait_for(env.bridge.join(), timeout=2)
     assert env.tg.texts() == ["photos=2 text=c"]
     assert core_repo.pending() == []
+
+
+# --- outgoing kinds and scheduled jobs (#18) ---
+
+
+def outgoing(env: Env) -> OutgoingHandler:
+    route = env.router.resolve(GROUP_A, None)
+    assert route is not None
+    assert isinstance(route.handler, OutgoingHandler)
+    return route.handler
+
+
+async def test_notice_answers_the_callback_and_edit_edits(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "out")])
+    outgoing(env).out = [Notice("ok"), Edit(7, "edited")]
+    await env.feed(callback_update(1))
+    assert env.tg.answered == ["cb1"]
+    assert env.tg.notices == ["ok"]
+    assert env.tg.edits == [(GROUP_A, 7, "edited")]
+    assert env.tg.sent == []
+
+
+async def test_notice_outside_a_callback_is_not_sent(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "out")])
+    outgoing(env).out = [Notice("ok")]
+    await env.feed(make_update(1))
+    assert (env.tg.sent, env.tg.answered) == ([], [])
+
+
+async def test_on_sent_gets_message_id_and_its_failure_is_contained(
+    tmp_path: Path, core_repo: CoreRepository, caplog: pytest.LogCaptureFixture
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "out")])
+    seen: list[int] = []
+
+    def broken(_: int) -> None:
+        raise RuntimeError("db gone")
+
+    outgoing(env).out = [Reply("one", on_sent=broken), Reply("two", on_sent=seen.append)]
+    await env.feed(make_update(1))
+    assert env.tg.texts() == ["one", "two"]
+    assert seen == [1002]
+    assert any(r.getMessage() == "reply.on_sent_failed" for r in caplog.records)
+
+
+async def test_edit_failure_is_logged(
+    tmp_path: Path,
+    core_repo: CoreRepository,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "out")])
+
+    async def fail(*args: object) -> None:
+        raise BadRequest("message to edit not found")
+
+    monkeypatch.setattr(env.tg, "edit", fail)
+    outgoing(env).out = [Edit(7, "x"), Reply("after")]
+    await env.feed(make_update(1))
+    assert env.tg.texts() == ["after"]
+    assert any(r.getMessage() == "reply.failed" for r in caplog.records)
+
+
+async def test_scheduled_job_output_goes_to_its_group(
+    tmp_path: Path, core_repo: CoreRepository, caplog: pytest.LogCaptureFixture
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "out", thread_id=5)])
+    route = env.router.resolve(GROUP_A, 5)
+    assert route is not None
+    assert isinstance(route.handler, OutgoingHandler)
+    runs = 0
+    done = asyncio.Event()
+
+    async def run() -> list[Outgoing]:
+        nonlocal runs
+        runs += 1
+        if runs == 1:
+            raise RuntimeError("first run fails")
+        done.set()
+        return [Reply("tick"), Edit(9, "edited")]
+
+    route.handler.job = ScheduledJob("tick", timedelta(seconds=0.01), run)
+    env.bridge.start_jobs()
+    await asyncio.wait_for(done.wait(), timeout=2)
+    await asyncio.sleep(0)
+    assert env.tg.sent[0] == (GROUP_A, 5, "tick")
+    assert env.tg.edits[0] == (GROUP_A, 9, "edited")
+    assert any(r.getMessage() == "job.failed" for r in caplog.records)
+    await env.bridge.drain(1)
+    after = runs
+    await asyncio.sleep(0.05)
+    assert runs == after
