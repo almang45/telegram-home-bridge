@@ -16,8 +16,8 @@ Telegram ──> bridge (router: chat_id -> handler) ──> handlers/ (calorie,
 - Runs as a rootless Podman Quadlet container (amd64 SteamOS, arm64 Raspberry Pi), read-only root
   filesystem, state only in `/data`.
 
-Status: M1 (bridge core). Long polling, allowlist, per-chat queues and the `echo` handler work;
-the calorie (M2) and inventory (M5) handlers do not exist yet.
+Status: M2 (calorie MVP). Long polling, allowlist, per-chat queues, the `echo` handler and the
+`calorie` handler work; the inventory handler (M5) does not exist yet.
 
 ### Message flow
 
@@ -67,6 +67,31 @@ bridge stopped:
   NOT NULL"`.
 - `0005_migrated_chats`: an image without it leaves a migrated supergroup on its next message.
   Put each `new_chat_id` from `SELECT * FROM migrated_chats` into `groups.yaml` before downgrading.
+
+## Calorie handler
+
+A group with `handler: calorie` logs meals per person from a photo, an album or a text such as
+`nasi goreng 1 piring, telur ceplok 1`.
+
+- Exactly one model call per message or album (`claude-sonnet-5-5` unless the group sets
+  `model`). The model returns structured fields only: an intent from a closed enum
+  (`log_meal` or `out_of_scope`), items with grams, kcal and macros, a confidence and a
+  clarifying topic. Every reply is written by code from those fields; `out_of_scope` always
+  gets the same fixed text. Item names and assumptions are the only model strings shown, as
+  single-line data capped at 60/120 characters, and replies are sent as plain text.
+- The reply lists the items, total, macros, assumptions, today's total in the user's time zone
+  and what is left of the daily target, with **Simpan / Koreksi / Batal** buttons. Only the
+  person who sent the meal can press them; the message is edited afterwards so they are gone.
+  Koreksi and Batal soft-delete the meal (send it again with the right portion to correct it).
+  Meals nobody confirms are saved after `auto_confirm_after_min`.
+- Below `min_confidence` (or with no recognisable food) nothing is saved; the bot asks a fixed
+  question about the portion, the dish or how it was cooked.
+- Photos are fetched into memory only (largest Telegram size under `photo_max_side_px`, at most
+  10 MiB, JPEG/PNG/WebP, decompression-bomb check), re-encoded as JPEG without EXIF and never
+  written to disk; only the Telegram `file_id` is stored. Other files get a clear rejection.
+- Data lives in the group's own `db` file (required, one per group): `users` (target and time
+  zone, created on the first message with `daily_target_kcal` and the group's `tz`) and `meals`.
+  The handler has no access to `core.db` or other handlers' files.
 
 ## Local development
 

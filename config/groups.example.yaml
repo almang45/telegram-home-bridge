@@ -14,11 +14,17 @@ limits:                            # all optional; defaults shown
 groups:
   - name: family-test
     chat_id: -1000000000001
-    handler: echo                  # calorie (M2) and inventory (M5) are not implemented yet
+    handler: calorie               # echo for wiring tests; inventory (M5) is not implemented yet
     allowed_users:
       - 100000001
       - 100000002
-    tz: Asia/Jakarta
+    tz: Asia/Jakarta               # day boundary for daily totals; new users start with it
+    db: calorie-family.db          # required for calorie; one file per group
+    calorie:                       # all optional; defaults shown
+      daily_target_kcal: 2000      # starting target for each new user
+      auto_confirm_after_min: 30   # pending meals are saved after this long
+      min_confidence: 0.5          # below this the bot asks instead of logging
+      photo_max_side_px: 1568      # long side of photos sent to the model
   - name: pantry-topic
     chat_id: -1000000000002
     thread_id: 42                  # optional: route one forum topic

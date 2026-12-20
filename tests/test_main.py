@@ -12,7 +12,8 @@ from bridge import main as bridge_main
 from bridge.core.config import ConfigError
 from bridge.core.logging import configure_logging
 from bridge.storage import core_repo
-from tests.fakes import FakeModelClient, FakeTelegram, make_update
+from tests.fakes import FakeModelClient, FakeTelegram, ScriptedModel, make_update
+from tests.test_calorie_handler import item, meal_payload
 
 EXAMPLE = Path(__file__).parent.parent / "config" / "groups.example.yaml"
 EXAMPLE_CHAT = -1000000000001
@@ -28,21 +29,25 @@ def env(
     return secrets_env
 
 
-async def test_run_end_to_end_with_echo(
+async def test_run_end_to_end_with_calorie(
     env: dict[str, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     configure_logging(secrets=[env["TELEGRAM_BOT_TOKEN"]])
     settings, config = bridge_main.load()
-    tg = FakeTelegram([make_update(1, chat_id=EXAMPLE_CHAT, user_id=EXAMPLE_USER, text="ping")])
+    text = "rendang 1 potong"
+    tg = FakeTelegram([make_update(1, chat_id=EXAMPLE_CHAT, user_id=EXAMPLE_USER, text=text)])
     stop = asyncio.Event()
-    task = asyncio.create_task(bridge_main.run(settings, config, tg, FakeModelClient(), stop))
+    model = ScriptedModel(meal_payload(item("rendang sapi", 80, 190)))
+    task = asyncio.create_task(bridge_main.run(settings, config, tg, model, stop))
     for _ in range(200):
         if tg.sent:
             break
         await asyncio.sleep(0.005)
     stop.set()
     await asyncio.wait_for(task, timeout=3)
-    assert tg.texts() == ["ping"]
+    [reply] = tg.replies
+    assert reply.text.splitlines()[1] == "• rendang sapi — 80 g — 190 kkal"
+    assert reply.buttons
     assert (tmp_path / "hb").exists()
     out = capsys.readouterr().out
     lines = [json.loads(line) for line in out.splitlines()]
@@ -50,7 +55,8 @@ async def test_run_end_to_end_with_echo(
     assert {line["event"] for line in update_lines} >= {"update.queued", "handler.done"}
     assert len({line["correlation_id"] for line in update_lines}) == 1
     assert all(line["chat_id"] == EXAMPLE_CHAT for line in update_lines)
-    assert "ping" not in out
+    # Neither the user's text nor model output is logged.
+    assert "rendang" not in out
     assert env["TELEGRAM_BOT_TOKEN"] not in out
     assert lines[-1]["event"] == "bridge stopped"
 

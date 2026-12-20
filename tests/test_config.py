@@ -7,6 +7,9 @@ import yaml
 
 from bridge.core.config import ConfigError, load_config, load_settings
 from bridge.core.model import WORST_CASE_S
+from bridge.handlers import REGISTRY
+from bridge.handlers.base import HandlerDeps
+from tests.fakes import FakeModelClient, FakeTelegram
 
 EXAMPLE = Path(__file__).parent.parent / "config" / "groups.example.yaml"
 HANDLERS = frozenset({"echo"})
@@ -23,8 +26,14 @@ def _load(tmp_path: Path, data: object) -> Any:
 
 
 def test_example_config_is_valid(tmp_path: Path) -> None:
-    config = load_config(EXAMPLE, data_dir=tmp_path, handlers=HANDLERS)
-    pantry = config.groups[1]
+    config = load_config(EXAMPLE, data_dir=tmp_path, handlers=REGISTRY.keys())
+    family, pantry = config.groups
+    assert (family.handler, family.calorie.auto_confirm_after_min) == ("calorie", 30)
+    # Every handler accepts its group, so the example also starts.
+    for group in config.groups:
+        REGISTRY[group.handler](
+            HandlerDeps(group, config, FakeModelClient(), tmp_path, FakeTelegram())
+        )
     assert pantry.db == (tmp_path / "pantry.db").resolve()
     assert config.model_for(config.groups[0]) == "claude-sonnet-5-5"
     assert config.model_for(pantry) == "claude-haiku-5-5"
