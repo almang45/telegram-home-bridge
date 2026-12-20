@@ -4,7 +4,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from bridge.core.config import ConfigError
@@ -36,6 +36,9 @@ from bridge.storage.calorie_repo import (
 log = logging.getLogger(__name__)
 
 AUTO_CONFIRM_EVERY = timedelta(minutes=1)
+# Checked every minute rather than slept until the time: a recap missed while the machine
+# was off goes out on the first check after start, with no extra scheduler state.
+RECAP_EVERY = timedelta(minutes=1)
 WEEK_DAYS = 7
 _CommandFn = Callable[[Incoming, User, str], Awaitable[Sequence[Outgoing]]]
 _PRESET_NAME = re.compile(rf"^[a-z0-9][a-z0-9_-]{{0,{render.PRESET_NAME_MAX - 1}}}$")
@@ -59,6 +62,8 @@ class CalorieHandler:
         self._settings = group.calorie
         self._schema = estimate_schema(configured_intents(group))
         self._model_id = deps.config.model_for(group)
+        recap_at = self._settings.recap_at
+        self._recap_at = None if recap_at is None else time.fromisoformat(recap_at)
         self._now = now
         # Its own file only: the handler never sees core.db or another handler's database.
         self._repo = CalorieRepository.open(group.db)
@@ -453,7 +458,32 @@ class CalorieHandler:
         return Edit(message_id, self._text(meal, user, header))
 
     def scheduled_jobs(self) -> Sequence[ScheduledJob]:
-        return (ScheduledJob("auto_confirm", AUTO_CONFIRM_EVERY, self.auto_confirm),)
+        jobs = [ScheduledJob("auto_confirm", AUTO_CONFIRM_EVERY, self.auto_confirm)]
+        if self._recap_at is not None:
+            jobs.append(ScheduledJob("recap", RECAP_EVERY, self.recap))
+        return jobs
+
+    async def recap(self) -> Sequence[Outgoing]:
+        """The latest due day's recap, once: marked sent only after it reached the chat."""
+        if self._recap_at is None:
+            return []
+        local = self._now().astimezone(ZoneInfo(self._deps.group.tz))
+        day = local.date() if local.time() >= self._recap_at else local.date() - timedelta(days=1)
+        if self._repo.recap_sent(day):
+            return []
+        users = self._repo.users()
+        if not users:
+            return []
+        per_user = [
+            (u, self._repo.counted_meals(u.telegram_id, day, day, ZoneInfo(u.tz))) for u in users
+        ]
+        log.info("calorie.recap", extra={"users": len(users)})
+        return [
+            Reply(
+                render.recap_text(day, per_user),
+                on_sent=lambda _message_id: self._repo.mark_recap_sent(day, self._now()),
+            )
+        ]
 
     def commands(self) -> Sequence[Command]:
         return render.COMMANDS

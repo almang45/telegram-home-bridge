@@ -241,7 +241,7 @@ async def test_stale_pending_meals_are_auto_confirmed(make_env: Callable[..., En
     env = make_env(meal_payload(), meal_payload(), calorie={"auto_confirm_after_min": 5})
     only_reply(await env.handler.handle_message(photo(1)), sent_as=601)
     await env.handler.handle_message(photo(2))  # its reply never went out
-    [job] = env.handler.scheduled_jobs()
+    job, _recap = env.handler.scheduled_jobs()
     assert job.every == timedelta(minutes=1)
     env.clock.now += timedelta(minutes=4)
     assert await job.run() == []

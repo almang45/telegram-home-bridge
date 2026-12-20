@@ -5,9 +5,9 @@ from datetime import date
 from zoneinfo import ZoneInfo
 
 from bridge.core.updates import Button, Command
-from bridge.handlers.calorie.estimate import ClarifyTopic
+from bridge.handlers.calorie.estimate import ClarifyTopic, one_line
 from bridge.handlers.calorie.photos import RejectReason
-from bridge.storage.calorie_repo import Meal, Preset
+from bridge.storage.calorie_repo import Meal, Preset, User
 
 MAX_ITEMS_SHOWN = 12
 # Item names per meal on one /today line.
@@ -16,6 +16,8 @@ MAX_NAMES_PER_LINE = 3
 TARGET_MIN_KCAL = 1000
 TARGET_MAX_KCAL = 5000
 PRESET_NAME_MAX = 32
+MAX_RECAP_NAME = 32
+UNNAMED_USER = "Tanpa nama"
 _WEEKDAYS = ("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")
 
 COMMANDS = (
@@ -257,4 +259,31 @@ def presets_text(presets: Sequence[Preset]) -> str:
     lines = ["⭐ Presetmu"]
     lines += [f"• {p.name} — {number(p.total_kcal)} kkal" for p in presets]
     lines.append("Catat dengan /eat <nama>, hapus dengan /delpreset <nama>.")
+    return "\n".join(lines)
+
+
+def recap_text(day: date, users: Sequence[tuple[User, Sequence[Meal]]]) -> str:
+    """One message for the group; names are Telegram first names flattened to one line."""
+    if not any(meals for _, meals in users):
+        return (
+            f"📝 Belum ada catatan makan untuk {_day(day)}. Kirim foto atau tulis makananmu"
+            " supaya tercatat."
+        )
+    lines = [f"📊 Rekap {_day(day)}"]
+    for user, meals in users:
+        name = one_line(user.name or "", MAX_RECAP_NAME) or UNNAMED_USER
+        if not meals:
+            lines.append(f"• {name}: belum ada catatan, jangan lupa dicatat.")
+            continue
+        total = sum(m.total_kcal for m in meals)
+        target = user.daily_target_kcal
+        lines.append(
+            f"• {name}: {number(total)} / {number(target)} kkal"
+            f" ({_balance(total, target)} kkal), {len(meals)} catatan"
+        )
+        lines.append(
+            f"  Protein {number(sum(m.protein_g for m in meals))} g"
+            f" · Karbo {number(sum(m.carbs_g for m in meals))} g"
+            f" · Lemak {number(sum(m.fat_g for m in meals))} g"
+        )
     return "\n".join(lines)

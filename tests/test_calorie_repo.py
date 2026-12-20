@@ -271,6 +271,11 @@ def test_v020_database_upgrades_with_its_rows(tmp_path: Path) -> None:
     assert (fixed := repo.correct_meal(old.id, fix, NOW)) is not None
     assert fixed.total_kcal == 200
     assert [e["total_kcal"] for e in repo.history(old.id)] == [300]
+    assert not repo.recap_sent(date(2026, 12, 20))
+    repo.mark_recap_sent(date(2026, 12, 20), NOW)
+    repo.mark_recap_sent(date(2026, 12, 20), NOW)  # idempotent
+    assert repo.recap_sent(date(2026, 12, 20))
+    assert [u.telegram_id for u in repo.users()] == [1]
     repo.close()
 
 

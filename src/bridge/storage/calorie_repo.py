@@ -124,6 +124,22 @@ class CalorieRepository:
             raise RuntimeError("user row missing after insert")
         return user
 
+    def users(self) -> list[User]:
+        rows = self._conn.execute(
+            "SELECT telegram_id, name, daily_target_kcal, tz FROM users ORDER BY telegram_id"
+        )
+        return [User(int(r[0]), r[1], int(r[2]), str(r[3])) for r in rows]
+
+    def recap_sent(self, day: date) -> bool:
+        row = self._conn.execute("SELECT 1 FROM recaps WHERE day = ?", (day.isoformat(),))
+        return row.fetchone() is not None
+
+    def mark_recap_sent(self, day: date, now: datetime) -> None:
+        self._conn.execute(
+            "INSERT OR IGNORE INTO recaps (day, sent_at) VALUES (?, ?)",
+            (day.isoformat(), _utc(now)),
+        )
+
     def user(self, telegram_id: int) -> User | None:
         row = self._conn.execute(
             "SELECT telegram_id, name, daily_target_kcal, tz FROM users WHERE telegram_id = ?",

@@ -243,6 +243,7 @@ _TEMPLATES = frozenset(
         "preset_missing_text",
         "preset_deleted_text",
         "presets_text",
+        "recap_text",
     }
 )
 
