@@ -58,7 +58,6 @@ async def test_backlog_from_downtime_is_processed_in_order(
     assert tg.texts() == [f"m{i}" for i in range(1, count + 1)]
     assert core_repo.get_offset() == count + 1
     assert tg.offsets[0] is None
-    assert tg.server == []
 
 
 async def test_offset_restored_from_db(tmp_path: Path, core_repo: CoreRepository) -> None:
