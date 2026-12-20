@@ -110,6 +110,7 @@ class Bridge:
         route = await self._authorize(incoming)
         if route is None or incoming.user_id is None:
             self._complete(incoming.update_id)
+            await self._stop_spinner(incoming)
             return
         # Backlog was sent at a normal pace and queued up while we were down: never drop it.
         if not backlog and not await self._within_rate(incoming, incoming.user_id):
@@ -128,6 +129,7 @@ class Bridge:
         if not allowed:
             log.warning("update.rate_limited")
             self._complete(incoming.update_id)
+            await self._stop_spinner(incoming)
             if notify:
                 await self._send(incoming, [Reply(RATE_TEXT, incoming.message_id)])
         return allowed
@@ -238,6 +240,11 @@ class Bridge:
             except TelegramError as exc:
                 # shortcut: no resend; add an outbox with retry if lost replies show up in logs.
                 log.error("reply.failed", extra={"error": type(exc).__name__})
+
+    async def _stop_spinner(self, incoming: Incoming) -> None:
+        # A rejected button press is still answered, or the client spins until it times out.
+        if incoming.callback_id is not None:
+            await self._answer_callback(incoming.callback_id)
 
     async def _answer_callback(self, callback_id: str) -> None:
         try:

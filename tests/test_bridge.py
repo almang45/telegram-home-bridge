@@ -173,6 +173,25 @@ async def test_unroutable_topic_in_known_chat_does_not_leave(
     assert env.model.calls == []
 
 
+async def test_rejected_callbacks_are_still_answered(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(
+        tmp_path,
+        core_repo,
+        [group("a", GROUP_A, "model")],
+        limits={"user_burst": 1, "user_per_minute": 1},
+    )
+    await env.feed(
+        callback_update(1, user_id=BOB),  # unknown user
+        callback_update(2, chat_id=-999),  # unknown chat
+        callback_update(3),  # allowed, takes the only token
+        callback_update(4),  # rate limited
+    )
+    assert sorted(env.tg.answered) == ["cb1", "cb2", "cb3", "cb4"]
+    assert env.model.calls == []
+
+
 NEW_SUPERGROUP = -1009
 
 
