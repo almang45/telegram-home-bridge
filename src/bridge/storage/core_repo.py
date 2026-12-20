@@ -88,3 +88,17 @@ class CoreRepository:
             (f"-{keep_days} days",),
         )
         return cur.rowcount
+
+    def model_calls(self, group: str, day: str) -> int:
+        row = self._conn.execute(
+            "SELECT calls FROM model_calls WHERE group_name = ? AND day = ?", (group, day)
+        ).fetchone()
+        return 0 if row is None else int(row[0])
+
+    def add_model_call(self, group: str, day: str) -> int:
+        row = self._conn.execute(
+            "INSERT INTO model_calls (group_name, day, calls) VALUES (?, ?, 1)"
+            " ON CONFLICT(group_name, day) DO UPDATE SET calls = calls + 1 RETURNING calls",
+            (group, day),
+        ).fetchone()
+        return int(row[0])

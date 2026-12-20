@@ -119,3 +119,10 @@ def test_prune_processed(tmp_path: Path, core_repo: CoreRepository) -> None:
     assert core_repo.prune_processed(keep_days=7) == 1
     assert not core_repo.is_processed(1)
     assert core_repo.is_processed(2)
+
+
+def test_model_call_counter(core_repo: CoreRepository) -> None:
+    assert core_repo.model_calls("g", "2026-12-20") == 0
+    assert core_repo.add_model_call("g", "2026-12-20") == 1
+    assert core_repo.add_model_call("g", "2026-12-20") == 2
+    assert core_repo.model_calls("g", "2026-12-21") == 0

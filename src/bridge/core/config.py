@@ -86,11 +86,24 @@ class Group(BaseModel):
         return value
 
 
+class Limits(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    queue_size: int = Field(default=20, ge=1)
+    message_timeout_s: float = Field(default=120, gt=0)
+    user_burst: int = Field(default=5, ge=1)
+    user_per_minute: float = Field(default=6, gt=0)
+    daily_model_calls: int = Field(default=200, ge=0)
+    # Below podman's default 10 s stop timeout, so the drain finishes before SIGKILL.
+    shutdown_grace_s: float = Field(default=8, gt=0)
+
+
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     default_model: str = DEFAULT_MODEL
     admin_user_ids: tuple[int, ...] = ()
+    limits: Limits = Limits()
     groups: tuple[Group, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
