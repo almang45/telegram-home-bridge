@@ -39,8 +39,7 @@ async def run(
         repo.prune_processed(PROCESSED_RETENTION_DAYS)
         router = Router.build(config, REGISTRY, model, repo, settings.bridge_data_dir)
         bridge = Bridge(telegram, router, repo, config)
-        replayed = await bridge.replay_pending()
-        log.info("bridge started", extra={"groups": len(config.groups), "replayed": replayed})
+        log.info("bridge started", extra={"groups": len(config.groups)})
         try:
             await Poller(telegram, bridge, repo, heartbeat_file()).run(stop)
         finally:

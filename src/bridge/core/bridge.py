@@ -6,6 +6,7 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from telegram import Update
 from telegram.error import TelegramError
@@ -22,7 +23,6 @@ log = logging.getLogger(__name__)
 
 FAILED_TEXT = "Sorry, something went wrong while handling that. Please try again."
 TIMEOUT_TEXT = "Sorry, that took too long and was cancelled. Please try again."
-BUSY_TEXT = "I'm still working on earlier messages here. Please resend this in a moment."
 RATE_TEXT = "You're sending messages faster than I can handle. I'll ignore new ones for a bit."
 DAILY_TEXT = "This group reached today's limit for AI requests. I'll be back tomorrow."
 _GROUP_CHATS = frozenset({"group", "supergroup"})
@@ -45,6 +45,8 @@ class Bridge:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._telegram = telegram
+        # Messages sent before this are backlog from downtime, not live traffic.
+        self._started_at = datetime.now(UTC)
         self._router = router
         self._repo = repo
         self._config = config
@@ -67,10 +69,11 @@ class Bridge:
         """Admit updates stored before a restart, oldest first."""
         pending = self._repo.pending()
         for _, payload in pending:
-            await self.admit(Update.de_json(json.loads(payload), None))
+            await self.admit(Update.de_json(json.loads(payload), None), backlog=True)
         return len(pending)
 
-    async def admit(self, update: Update) -> None:
+    async def admit(self, update: Update, *, backlog: bool = False) -> None:
+        """Queue an update for its chat; waits for room, so a full queue holds back intake."""
         correlation_id = new_correlation_id()
         with log_context(correlation_id=correlation_id, update_id=update.update_id):
             incoming = from_update(update)
@@ -78,32 +81,37 @@ class Bridge:
                 log.info("update.ignored")
                 self._complete(update.update_id)
                 return
+            backlog = backlog or (
+                incoming.sent_at is not None and incoming.sent_at < self._started_at
+            )
             with log_context(chat_id=incoming.chat_id, user_id=incoming.user_id):
-                await self._admit(incoming, correlation_id)
+                await self._admit(incoming, correlation_id, backlog=backlog)
 
-    async def _admit(self, incoming: Incoming, correlation_id: str) -> None:
+    async def _admit(self, incoming: Incoming, correlation_id: str, *, backlog: bool) -> None:
         route = await self._authorize(incoming)
         if route is None or incoming.user_id is None:
             self._complete(incoming.update_id)
             return
-        allowed = self._rate.allow(incoming.chat_id, incoming.user_id)
-        notify = self._rate_notice.first_rejection((incoming.chat_id, incoming.user_id), allowed)
+        # Backlog was sent at a normal pace and queued up while we were down: never drop it.
+        if not backlog and not await self._within_rate(incoming, incoming.user_id):
+            return
+        queue = self._queue_for(incoming.queue_key)
+        if queue.full():
+            log.info("update.backpressure", extra={"queue_size": queue.maxsize})
+        # Waits for room: the poller stops fetching and Telegram holds later updates.
+        # shortcut: a full queue also holds back other chats; per-chat intake if that bites.
+        await queue.put(_Job(incoming, route, correlation_id))
+        log.info("update.queued", extra={"handler": route.group.handler, "backlog": backlog})
+
+    async def _within_rate(self, incoming: Incoming, user_id: int) -> bool:
+        allowed = self._rate.allow(incoming.chat_id, user_id)
+        notify = self._rate_notice.first_rejection((incoming.chat_id, user_id), allowed)
         if not allowed:
             log.warning("update.rate_limited")
             self._complete(incoming.update_id)
             if notify:
                 await self._send(incoming, [Reply(RATE_TEXT, incoming.message_id)])
-            return
-        queue = self._queue_for(incoming.queue_key)
-        job = _Job(incoming, route, correlation_id)
-        try:
-            queue.put_nowait(job)
-        except asyncio.QueueFull:
-            log.warning("update.queue_full", extra={"queue_size": queue.maxsize})
-            self._complete(incoming.update_id)
-            await self._send(incoming, [Reply(BUSY_TEXT, incoming.message_id)])
-            return
-        log.info("update.queued", extra={"handler": route.group.handler})
+        return allowed
 
     async def _authorize(self, incoming: Incoming) -> Route | None:
         """The allowlist: anything that fails here never reaches a handler or the model."""

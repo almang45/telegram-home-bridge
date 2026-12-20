@@ -48,11 +48,15 @@ async def _run(poller: Poller, bridge: Bridge, tg: FakeTelegram, replies: int) -
 async def test_backlog_from_downtime_is_processed_in_order(
     tmp_path: Path, core_repo: CoreRepository
 ) -> None:
-    tg = FakeTelegram([make_update(i, text=f"m{i}") for i in range(1, 4)])
+    # More than user_burst (5) and queue_size (20): none may be dropped.
+    count = 30
+    tg = FakeTelegram(
+        [make_update(i, text=f"m{i}", date=1_700_000_000) for i in range(1, count + 1)]
+    )
     poller, bridge = _poller(tmp_path, core_repo, tg, [group("a", GROUP_A)])
-    await _run(poller, bridge, tg, replies=3)
-    assert tg.texts() == ["m1", "m2", "m3"]
-    assert core_repo.get_offset() == 4
+    await _run(poller, bridge, tg, replies=count)
+    assert tg.texts() == [f"m{i}" for i in range(1, count + 1)]
+    assert core_repo.get_offset() == count + 1
     assert tg.offsets[0] is None
     assert tg.server == []
 
@@ -121,6 +125,29 @@ async def test_stop_cancels_long_poll_and_writes_heartbeat(
     assert (tmp_path / "hb").exists()
     stop.set()
     await asyncio.wait_for(task, timeout=1)
+
+
+async def test_heartbeat_stays_fresh_while_intake_waits_for_queue_room(
+    tmp_path: Path, core_repo: CoreRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(poller_mod, "HEARTBEAT_EVERY_S", 0.01)
+    tg = FakeTelegram([make_update(i, text=f"m{i}") for i in range(1, 4)])
+    config = make_config(tmp_path, [group("a", GROUP_A, "gate")], limits={"queue_size": 1})
+    router = Router.build(config, REGISTRY, FakeModelClient(), core_repo, tmp_path)
+    bridge = Bridge(tg, router, core_repo, config)
+    hb = tmp_path / "hb"
+    poller = Poller(tg, bridge, core_repo, hb, poll_timeout=1)
+    stop = asyncio.Event()
+    task = asyncio.create_task(poller.run(stop))
+    await asyncio.sleep(0.05)
+    first = hb.stat().st_mtime_ns
+    await asyncio.sleep(0.05)
+    assert hb.stat().st_mtime_ns > first  # intake is blocked on m3, yet the heartbeat moves
+    assert tg.sent == []
+    stop.set()
+    await asyncio.wait_for(task, timeout=1)
+    await bridge.drain(0.01)
+    assert [uid for uid, _ in core_repo.pending()] == [1, 2, 3]
 
 
 async def test_heartbeat_failure_is_logged(

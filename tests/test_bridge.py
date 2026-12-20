@@ -222,16 +222,49 @@ async def test_timeout_cancels_and_replies(tmp_path: Path, core_repo: CoreReposi
     assert core_repo.is_processed(1)
 
 
-async def test_queue_full_rejects_with_reply(tmp_path: Path, core_repo: CoreRepository) -> None:
+async def test_full_queue_holds_back_intake_instead_of_dropping(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
     env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")], limits={"queue_size": 1})
-    await env.bridge.receive([make_update(1, text="m1")], 2)
-    await asyncio.sleep(0)  # worker takes m1, queue is empty again
-    await env.bridge.receive([make_update(2, text="m2"), make_update(3, text="m3")], 4)
-    assert env.tg.texts() == [bridge_mod.BUSY_TEXT]
+    intake = asyncio.create_task(
+        env.bridge.receive([make_update(i, text=f"m{i}") for i in range(1, 4)], 4)
+    )
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not intake.done()  # m1 in the handler, m2 queued, m3 waits for room
+    assert env.tg.sent == []
     gate(env, GROUP_A).release.set()
+    await asyncio.wait_for(intake, timeout=2)
     await env.bridge.join()
-    assert env.tg.texts() == [bridge_mod.BUSY_TEXT, "m1", "m2"]
-    assert core_repo.is_processed(3)
+    assert env.tg.texts() == ["m1", "m2", "m3"]
+
+
+BACKLOG = 30  # larger than both user_burst (5) and queue_size (20)
+DOWNTIME = 1_700_000_000
+
+
+async def test_backlog_after_downtime_bypasses_rate_limit_in_order(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "model")])
+    backlog = [make_update(i, text=f"m{i}", date=DOWNTIME) for i in range(1, BACKLOG + 1)]
+    await asyncio.wait_for(env.feed(*backlog), timeout=5)
+    assert env.model.calls == [f"m{i}" for i in range(1, BACKLOG + 1)]
+    assert env.tg.texts() == [f"model:m{i}" for i in range(1, BACKLOG + 1)]
+    assert core_repo.pending() == []
+
+
+async def test_replayed_inbox_bypasses_rate_limit_in_order(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    # Live-dated, but stashed before a restart: replay must not be rate limited either.
+    updates = [make_update(i, text=f"m{i}") for i in range(1, BACKLOG + 1)]
+    core_repo.stash([(u.update_id, json.dumps(u.to_dict())) for u in updates], BACKLOG + 1)
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "model")])
+    assert await asyncio.wait_for(env.bridge.replay_pending(), timeout=5) == BACKLOG
+    await env.bridge.join()
+    assert env.tg.texts() == [f"model:m{i}" for i in range(1, BACKLOG + 1)]
+    assert core_repo.pending() == []
 
 
 async def test_user_rate_limit_replies_once_then_silent(

@@ -5,7 +5,7 @@ default_model: claude-sonnet-5-5   # per-group `model` overrides it
 admin_user_ids: []                 # only these users may use the bot in a private chat; a private
                                    # chat also needs its own group entry (chat_id = the user's id)
 limits:                            # all optional; defaults shown
-  queue_size: 20                   # pending messages per chat/topic before replying "busy"
+  queue_size: 20                   # pending messages per chat/topic; intake waits when full
   message_timeout_s: 120           # per-message handler timeout
   user_burst: 5                    # per-user token bucket size
   user_per_minute: 6               # per-user refill rate

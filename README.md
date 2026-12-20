@@ -26,7 +26,9 @@ the calorie (M2) and inventory (M5) handlers do not exist yet.
    so a crash never loses an update Telegram has already let go of.
 2. Allowlist: unknown chats are dropped (the bot leaves unknown groups), unknown users and private
    chats from non-admins are dropped, all logged at WARNING without replying.
-3. Per-user token bucket, then one serial queue per `(chat_id, thread_id)`; chats run in parallel.
+3. Per-user token bucket for live traffic only (backlog from downtime and replayed inbox entries
+   are never rate limited), then one serial queue per `(chat_id, thread_id)`; chats run in parallel.
+   A full queue makes intake wait instead of dropping, so Telegram keeps holding later updates.
 4. The handler runs with a timeout; a daily model-call cap per group is enforced before the API.
 5. The update is marked processed *before* the reply is sent: a crash costs at most one reply,
    never a duplicate. Unfinished inbox entries are replayed in order on the next start.

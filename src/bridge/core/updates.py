@@ -1,6 +1,7 @@
 """Telegram updates reduced to the fields handlers need, so handlers never depend on the SDK."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
 from telegram import Message, Update
@@ -21,6 +22,8 @@ class Incoming:
     photo_file_id: str | None = None
     callback_id: str | None = None
     callback_data: str | None = None
+    # Server time the message was sent; None for callbacks, whose message may be old.
+    sent_at: datetime | None = None
 
     @property
     def queue_key(self) -> tuple[int, int | None]:
@@ -64,6 +67,7 @@ def from_update(update: Update) -> Incoming | None:
         message_id=message.message_id,
         text=message.text or message.caption,
         photo_file_id=message.photo[-1].file_id if message.photo else None,
+        sent_at=message.date,
     )
 
 

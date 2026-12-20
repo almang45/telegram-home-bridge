@@ -1,6 +1,7 @@
 """In-memory stand-ins for Telegram and the model, so tests never touch the network."""
 
 import asyncio
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -32,10 +33,12 @@ def make_update(
     photo: bool = False,
     edited: bool = False,
     new_member: int | None = None,
+    date: int | None = None,
 ) -> Update:
     message: dict[str, Any] = {
         "message_id": update_id * 10,
-        "date": 1_700_000_000,
+        # Live by default; pass an old date to simulate backlog from downtime.
+        "date": int(time.time()) + 1 if date is None else date,
         "chat": {"id": chat_id, "type": chat_type},
         "from": {"id": user_id, "is_bot": False, "first_name": "u"},
     }

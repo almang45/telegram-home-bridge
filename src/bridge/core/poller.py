@@ -18,8 +18,9 @@ log = logging.getLogger(__name__)
 
 POLL_TIMEOUT_S = 25
 BACKOFF_BASE_S = 1.0
-# Below the healthcheck's heartbeat threshold, so backing off alone never reads as stuck.
 BACKOFF_MAX_S = 60.0
+# Well below the healthcheck's heartbeat threshold (90 s), so any wait reads as alive.
+HEARTBEAT_EVERY_S = 10.0
 
 
 def backoff(attempt: int, rng: random.Random | None = None) -> float:
@@ -50,12 +51,12 @@ class Poller:
 
     async def run(self, stop: asyncio.Event) -> None:
         attempt = 0
-        log.info("poller.started", extra={"offset": self._repo.get_offset()})
+        replayed = await self._beating(self._bridge.replay_pending(), stop)
+        log.info("poller.started", extra={"offset": self._repo.get_offset(), "replayed": replayed})
         while not stop.is_set():
-            self._beat()
             delay = 0.0
             try:
-                updates = await _unless_stopped(
+                updates = await self._beating(
                     self._telegram.get_updates(self._repo.get_offset(), self._poll_timeout), stop
                 )
             except RetryAfter as exc:
@@ -75,10 +76,34 @@ class Poller:
                 if updates is None:
                     break
                 if updates:
-                    await self._bridge.receive(updates, updates[-1].update_id + 1)
+                    await self._beating(
+                        self._bridge.receive(updates, updates[-1].update_id + 1), stop
+                    )
             if delay:
                 await _sleep_unless_stopped(delay, stop)
         log.info("poller.stopped")
+
+    async def _beating[T](self, coro: Coroutine[Any, Any, T], stop: asyncio.Event) -> T | None:
+        """Await coro with a fresh heartbeat throughout; cancel it and return None on stop.
+
+        Long polls, flood waits and queue backpressure are all waiting, not hanging.
+        """
+        task = asyncio.ensure_future(coro)
+        stopper = asyncio.ensure_future(stop.wait())
+        try:
+            while not task.done() and not stop.is_set():
+                self._beat()
+                await asyncio.wait(
+                    {task, stopper}, timeout=HEARTBEAT_EVERY_S, return_when=asyncio.FIRST_COMPLETED
+                )
+        finally:
+            stopper.cancel()
+            if not task.done():
+                task.cancel()
+                # Telegram confirms only through the next offset and stashed updates replay,
+                # so a cancelled poll or intake loses nothing.
+                await asyncio.gather(task, return_exceptions=True)
+        return None if task.cancelled() else task.result()
 
     def _beat(self) -> None:
         try:
@@ -86,22 +111,6 @@ class Poller:
         except OSError as exc:
             # Not fatal for message handling; the healthcheck will report it.
             log.error("heartbeat.write_failed", extra={"error": exc.strerror})
-
-
-async def _unless_stopped[T](coro: Coroutine[Any, Any, T], stop: asyncio.Event) -> T | None:
-    """Await coro, or cancel it when stop is set so SIGTERM does not wait out a long poll."""
-    task = asyncio.ensure_future(coro)
-    stopper = asyncio.ensure_future(stop.wait())
-    try:
-        await asyncio.wait({task, stopper}, return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        stopper.cancel()
-    if task.done():
-        return task.result()
-    task.cancel()
-    # Telegram only confirms updates through the next offset, so a cancelled poll loses nothing.
-    await asyncio.gather(task, return_exceptions=True)
-    return None
 
 
 async def _sleep_unless_stopped(delay: float, stop: asyncio.Event) -> None:
