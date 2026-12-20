@@ -8,6 +8,7 @@ from typing import Protocol
 
 from bridge.core.config import AppConfig, Group
 from bridge.core.model import ModelClient
+from bridge.core.telegram_api import FileSource
 from bridge.core.updates import Incoming, Reply
 
 
@@ -24,6 +25,7 @@ class HandlerDeps:
     config: AppConfig
     model: ModelClient
     data_dir: Path
+    files: FileSource
 
 
 class Handler(Protocol):

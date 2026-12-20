@@ -1,14 +1,31 @@
 """Telegram updates reduced to the fields handlers need, so handlers never depend on the SDK."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
 from telegram import Message, Update
+from telegram import PhotoSize as TgPhotoSize
 
 # No edited_message: handlers have no edit semantics yet (M2), and acting on an edit as a new
 # message would double-log a meal. Re-add with an explicit edit path.
 ALLOWED_UPDATES = ("message", "callback_query")
+
+
+@dataclass(frozen=True)
+class PhotoSize:
+    file_id: str
+    width: int
+    height: int
+    file_size: int | None
+
+
+@dataclass(frozen=True)
+class Document:
+    file_id: str
+    mime_type: str | None
+    file_size: int | None
 
 
 @dataclass(frozen=True)
@@ -21,7 +38,12 @@ class Incoming:
     user_id: int | None
     message_id: int | None
     text: str | None = None
-    photo_file_id: str | None = None
+    # One entry per photo (several for a merged album), each with its sizes smallest first.
+    photos: tuple[tuple[PhotoSize, ...], ...] = ()
+    # Files sent as documents (several for a merged album).
+    documents: tuple[Document, ...] = ()
+    media_group_id: str | None = None
+    user_name: str | None = None
     callback_id: str | None = None
     callback_data: str | None = None
     # Server time the message was sent; None for callbacks, whose message may be old.
@@ -68,9 +90,21 @@ def from_update(update: Update) -> Incoming | None:
         user_id=message.from_user.id if message.from_user else None,
         message_id=message.message_id,
         text=message.text or message.caption,
-        photo_file_id=message.photo[-1].file_id if message.photo else None,
+        photos=(_sizes(message.photo),) if message.photo else (),
+        documents=_documents(message),
+        media_group_id=message.media_group_id,
+        user_name=message.from_user.first_name if message.from_user else None,
         sent_at=message.date,
     )
+
+
+def _sizes(photo: Sequence[TgPhotoSize]) -> tuple[PhotoSize, ...]:
+    return tuple(PhotoSize(p.file_id, p.width, p.height, p.file_size) for p in photo)
+
+
+def _documents(message: Message) -> tuple[Document, ...]:
+    doc = message.document
+    return () if doc is None else (Document(doc.file_id, doc.mime_type, doc.file_size),)
 
 
 def _thread_id(thread_id: int | None, is_topic: bool | None) -> int | None:

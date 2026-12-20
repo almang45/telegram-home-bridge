@@ -1,0 +1,200 @@
+"""Calorie handler database: users and their meals, one file per calorie group."""
+
+import json
+import sqlite3
+from dataclasses import asdict, dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+from typing import Any, Literal, cast
+from zoneinfo import ZoneInfo
+
+from bridge.storage.db import MIGRATIONS_DIR, open_db
+
+CALORIE_MIGRATIONS = MIGRATIONS_DIR / "calorie"
+
+MealStatus = Literal["pending", "confirmed", "deleted"]
+
+
+class DuplicateMealError(Exception):
+    """A meal for this source message already exists."""
+
+
+@dataclass(frozen=True)
+class User:
+    telegram_id: int
+    name: str | None
+    daily_target_kcal: int
+    tz: str
+
+
+@dataclass(frozen=True)
+class MealItem:
+    name: str
+    portion_g: float
+    kcal: float
+    protein_g: float
+    carbs_g: float
+    fat_g: float
+
+
+@dataclass(frozen=True)
+class NewMeal:
+    telegram_id: int
+    chat_id: int
+    eaten_at: datetime
+    items: tuple[MealItem, ...]
+    assumptions: tuple[str, ...]
+    total_kcal: float
+    protein_g: float
+    carbs_g: float
+    fat_g: float
+    confidence: float
+    photo_file_id: str | None
+    source_message_id: int
+
+
+@dataclass(frozen=True)
+class Meal(NewMeal):
+    id: int
+    status: MealStatus
+    bot_message_id: int | None
+
+
+def _utc(moment: datetime) -> str:
+    if moment.tzinfo is None:
+        raise ValueError("timestamps must be timezone-aware")
+    return moment.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def local_day_bounds(day: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
+    """[start, end) of a calendar day in tz, as aware datetimes."""
+    start = datetime.combine(day, time.min, tzinfo=tz)
+    return start, datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz)
+
+
+class CalorieRepository:
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    @classmethod
+    def open(cls, path: Path) -> "CalorieRepository":
+        return cls(open_db(path, CALORIE_MIGRATIONS))
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def ensure_user(
+        self, telegram_id: int, name: str | None, default_target_kcal: int, tz: str
+    ) -> User:
+        """The user's row, created with the configured defaults on first contact."""
+        self._conn.execute(
+            "INSERT OR IGNORE INTO users (telegram_id, name, daily_target_kcal, tz)"
+            " VALUES (?, ?, ?, ?)",
+            (telegram_id, name, default_target_kcal, tz),
+        )
+        row = self._conn.execute(
+            "SELECT telegram_id, name, daily_target_kcal, tz FROM users WHERE telegram_id = ?",
+            (telegram_id,),
+        ).fetchone()
+        return User(int(row[0]), row[1], int(row[2]), str(row[3]))
+
+    def add_meal(self, meal: NewMeal, now: datetime) -> Meal:
+        try:
+            cur = self._conn.execute(
+                "INSERT INTO meals (telegram_id, chat_id, eaten_at, items, assumptions, total_kcal,"
+                " protein_g, carbs_g, fat_g, confidence, photo_file_id, source_message_id,"
+                " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    meal.telegram_id,
+                    meal.chat_id,
+                    _utc(meal.eaten_at),
+                    json.dumps([asdict(i) for i in meal.items], ensure_ascii=False),
+                    json.dumps(list(meal.assumptions), ensure_ascii=False),
+                    meal.total_kcal,
+                    meal.protein_g,
+                    meal.carbs_g,
+                    meal.fat_g,
+                    meal.confidence,
+                    meal.photo_file_id,
+                    meal.source_message_id,
+                    _utc(now),
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            if "meals.chat_id, meals.source_message_id" in str(exc):
+                raise DuplicateMealError(meal.source_message_id) from exc
+            raise
+        stored = self.meal(cur.lastrowid) if cur.lastrowid is not None else None
+        if stored is None:
+            raise RuntimeError("inserted meal not found")
+        return stored
+
+    def meal(self, meal_id: int) -> Meal | None:
+        row = self._conn.execute(f"{_SELECT} WHERE id = ?", (meal_id,)).fetchone()
+        return None if row is None else _meal(row)
+
+    def meal_by_source(self, chat_id: int, source_message_id: int) -> Meal | None:
+        row = self._conn.execute(
+            f"{_SELECT} WHERE chat_id = ? AND source_message_id = ?", (chat_id, source_message_id)
+        ).fetchone()
+        return None if row is None else _meal(row)
+
+    def set_bot_message(self, meal_id: int, bot_message_id: int) -> None:
+        self._conn.execute(
+            "UPDATE meals SET bot_message_id = ? WHERE id = ?", (bot_message_id, meal_id)
+        )
+
+    def set_status(self, meal_id: int, status: MealStatus, *, expected: MealStatus) -> bool:
+        """Move a meal from `expected` to `status`; False when it was not in `expected`."""
+        cur = self._conn.execute(
+            "UPDATE meals SET status = ? WHERE id = ? AND status = ?", (status, meal_id, expected)
+        )
+        return cur.rowcount == 1
+
+    def day_total_kcal(self, telegram_id: int, day: date, tz: ZoneInfo) -> float:
+        """Sum of pending and confirmed meals eaten on `day` in the user's time zone."""
+        start, end = local_day_bounds(day, tz)
+        row = self._conn.execute(
+            "SELECT COALESCE(SUM(total_kcal), 0) FROM meals WHERE telegram_id = ?"
+            " AND eaten_at >= ? AND eaten_at < ? AND status != 'deleted'",
+            (telegram_id, _utc(start), _utc(end)),
+        ).fetchone()
+        return float(row[0])
+
+    def meals_between(self, telegram_id: int, first: date, last: date, tz: ZoneInfo) -> list[Meal]:
+        """Non-deleted meals from local day `first` through `last` inclusive, oldest first."""
+        start, _ = local_day_bounds(first, tz)
+        _, end = local_day_bounds(last, tz)
+        rows = self._conn.execute(
+            f"{_SELECT} WHERE telegram_id = ? AND eaten_at >= ? AND eaten_at < ?"
+            " AND status != 'deleted' ORDER BY eaten_at, id",
+            (telegram_id, _utc(start), _utc(end)),
+        )
+        return [_meal(r) for r in rows]
+
+
+_SELECT = (
+    "SELECT id, telegram_id, chat_id, eaten_at, items, assumptions, total_kcal, protein_g, carbs_g,"
+    " fat_g, confidence, photo_file_id, source_message_id, bot_message_id, status FROM meals"
+)
+
+
+def _meal(row: sqlite3.Row) -> Meal:
+    items: list[dict[str, Any]] = json.loads(row["items"])
+    return Meal(
+        id=int(row["id"]),
+        telegram_id=int(row["telegram_id"]),
+        chat_id=int(row["chat_id"]),
+        eaten_at=datetime.fromisoformat(row["eaten_at"]),
+        items=tuple(MealItem(**i) for i in items),
+        assumptions=tuple(json.loads(row["assumptions"])),
+        total_kcal=float(row["total_kcal"]),
+        protein_g=float(row["protein_g"]),
+        carbs_g=float(row["carbs_g"]),
+        fat_g=float(row["fat_g"]),
+        confidence=float(row["confidence"]),
+        photo_file_id=row["photo_file_id"],
+        source_message_id=int(row["source_message_id"]),
+        bot_message_id=None if row["bot_message_id"] is None else int(row["bot_message_id"]),
+        status=cast(MealStatus, row["status"]),
+    )

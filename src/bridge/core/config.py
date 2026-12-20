@@ -21,11 +21,11 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from bridge.core.model import WORST_CASE_S
+from bridge.core.model import PHOTO_BUDGET_S, WORST_CASE_S
 from bridge.storage.core_repo import CORE_DB
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
-# Model worst case (226.5 s) plus headroom for downloading one photo before the call.
+# Photo budget (30 s) plus the model worst case (226.5 s), with headroom.
 DEFAULT_MESSAGE_TIMEOUT_S = 270.0
 _CORE_DB_FILES = frozenset(CORE_DB + suffix for suffix in ("", "-wal", "-shm", "-journal"))
 
@@ -59,6 +59,19 @@ class _Context:
     handlers: Collection[str]
 
 
+class CalorieSettings(BaseModel):
+    """Options read by the calorie handler; ignored by other handlers."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # Starting target for a user's first message; their row keeps it afterwards.
+    daily_target_kcal: int = Field(default=2000, ge=500, le=10000)
+    # Long side of photos sent to the model; image input tokens grow with the pixel count.
+    photo_max_side_px: int = Field(default=1568, ge=200, le=8000)
+    # Estimates the model is less sure of get a clarifying question instead of a log entry.
+    min_confidence: float = Field(default=0.5, ge=0, le=1)
+
+
 class Group(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -71,6 +84,7 @@ class Group(BaseModel):
     intents: tuple[str, ...] = ()
     db: Path | None = None
     tz: str = "UTC"
+    calorie: CalorieSettings = CalorieSettings()
 
     @field_validator("handler")
     @classmethod
@@ -110,9 +124,11 @@ class Limits(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     queue_size: int = Field(default=20, ge=1)
-    # Covers the model client's worst case (timeout x attempts + backoff), so a slow call is not
-    # cancelled after it was billed.
-    message_timeout_s: float = Field(default=DEFAULT_MESSAGE_TIMEOUT_S, ge=WORST_CASE_S)
+    # Covers the photo budget plus the model client's worst case (timeout x attempts + backoff),
+    # so a slow call is not cancelled after it was billed.
+    message_timeout_s: float = Field(
+        default=DEFAULT_MESSAGE_TIMEOUT_S, ge=PHOTO_BUDGET_S + WORST_CASE_S
+    )
     user_burst: int = Field(default=5, ge=1)
     user_per_minute: float = Field(default=6, gt=0)
     daily_model_calls: int = Field(default=200, ge=0)
@@ -146,6 +162,10 @@ class AppConfig(BaseModel):
         names = Counter(g.name for g in self.groups)
         if dupe_names := [n for n, c in names.items() if c > 1]:
             raise ValueError(f"duplicate group name: {dupe_names}")
+        # Handler tables key rows by per-chat ids, so two groups must never share a file.
+        dbs = Counter(g.db for g in self.groups if g.db is not None)
+        if dupe_dbs := [str(p.name) for p, c in dbs.items() if c > 1]:
+            raise ValueError(f"groups share a db file: {dupe_dbs}")
         return self
 
     def model_for(self, group: Group) -> str:

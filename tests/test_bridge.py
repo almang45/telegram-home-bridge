@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -63,8 +64,8 @@ def build(
         limits = config.limits.model_copy(update={"message_timeout_s": timeout_s})
         config = config.model_copy(update={"limits": limits})
     model = FakeModelClient()
-    router = Router.build(config, TEST_REGISTRY, model, repo, tmp_path)
     tg = FakeTelegram()
+    router = Router.build(config, TEST_REGISTRY, model, repo, tmp_path, files=tg)
     clock = Clock()
     return Env(Bridge(tg, router, repo, config, clock), tg, model, router, clock)
 
@@ -506,17 +507,259 @@ async def test_worker_survives_storage_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     env = build(tmp_path, core_repo, [group("a", GROUP_A)])
-    real = core_repo.complete
-    calls: list[int] = []
+    real = core_repo.complete_many
+    calls: list[Sequence[int]] = []
 
-    def flaky(update_id: int) -> bool:
-        calls.append(update_id)
+    def flaky(update_ids: Sequence[int]) -> int:
+        calls.append(update_ids)
         if len(calls) == 1:
             raise OSError("disk full")
-        return real(update_id)
+        return real(update_ids)
 
-    monkeypatch.setattr(core_repo, "complete", flaky)
+    monkeypatch.setattr(core_repo, "complete_many", flaky)
     await env.feed(make_update(1, text="lost"), make_update(2, text="ok"))
     assert env.tg.texts() == ["ok"]
     assert any(r.getMessage() == "worker.job_failed" for r in caplog.records)
     assert [uid for uid, _ in core_repo.pending()] == [1]
+
+
+# --- media groups (#16) ---
+
+
+def album_part(
+    update_id: int, caption: str | None = None, group_id: str = "g1", chat_id: int = GROUP_A
+) -> Update:
+    return make_update(
+        update_id,
+        chat_id=chat_id,
+        text=None,
+        photo=True,
+        caption=caption,
+        media_group_id=group_id,
+    )
+
+
+@pytest.fixture
+def short_album_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bridge_mod, "ALBUM_WINDOW_S", 0.05)
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_parts_become_one_message(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count")])
+    # Split across two getUpdates batches, caption on a later part.
+    await env.bridge.receive([album_part(1), album_part(2, caption="2 potong")], 3)
+    await env.bridge.receive([album_part(3)], 4)
+    await asyncio.wait_for(env.bridge.join(), timeout=2)
+    assert env.tg.texts() == ["photos=3 text=2 potong"]
+    assert all(core_repo.is_processed(i) for i in (1, 2, 3))
+    assert core_repo.pending() == []
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_keeps_its_place_in_the_chat_queue(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count")])
+    await env.feed(album_part(1), make_update(2, text="after"), album_part(3))
+    assert env.tg.texts() == ["photos=2 text=None", "photos=0 text=after"]
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_part_after_the_window_is_its_own_message(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count")])
+    await env.feed(album_part(1), album_part(2))
+    await env.feed(album_part(3))
+    assert env.tg.texts() == ["photos=2 text=None", "photos=1 text=None"]
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_closes_at_ten_parts(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count")])
+    await env.feed(*(album_part(i) for i in range(1, 12)))
+    assert env.tg.texts() == ["photos=10 text=None", "photos=1 text=None"]
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_albums_in_different_chats_stay_apart(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count"), group("b", GROUP_B, "count")])
+    other = make_update(2, chat_id=GROUP_B, text=None, photo=True, media_group_id="g1")
+    await env.feed(album_part(1), other, album_part(3))
+    assert env.tg.texts(GROUP_A) == ["photos=2 text=None"]
+    assert env.tg.texts(GROUP_B) == ["photos=1 text=None"]
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_unfinished_album_replays_as_one_message(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    core_repo.stash(
+        [(i, json.dumps(album_part(i, caption="c" if i == 1 else None).to_dict())) for i in (1, 2)],
+        3,
+    )
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count")])
+    assert await env.bridge.replay_pending() == 2
+    await asyncio.wait_for(env.bridge.join(), timeout=2)
+    assert env.tg.texts() == ["photos=2 text=c"]
+    assert core_repo.pending() == []
+
+
+async def _album_behind_a_busy_worker(env: Env, intake: Any) -> GateHandler:
+    handler = gate(env, GROUP_A)
+    task = asyncio.create_task(intake)
+    # Far past the album window while intake waits for queue room behind a running job.
+    await asyncio.sleep(0.2)
+    handler.release.set()
+    await asyncio.wait_for(task, timeout=2)
+    await asyncio.wait_for(env.bridge.join(), timeout=2)
+    return handler
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_stays_whole_under_backpressure(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")], limits={"queue_size": 1})
+    await env.bridge.receive([make_update(1, text="x")], 2)
+    await asyncio.sleep(0.01)  # the worker takes "x" and blocks on it
+    await env.bridge.receive([make_update(2, text="y")], 3)  # fills the queue
+    parts = [album_part(3, caption="alb"), album_part(4), album_part(5)]
+    handler = await _album_behind_a_busy_worker(env, env.bridge.receive(parts, 6))
+    assert handler.started == ["x", "y", "alb"]
+    assert env.tg.texts() == ["x", "y", "photo received"]
+    assert all(core_repo.is_processed(i) for i in range(1, 6))
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_stays_whole_on_replay_behind_a_busy_worker(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    updates = [
+        make_update(1, text="x"),
+        make_update(2, text="y"),
+        album_part(3, caption="alb"),
+        album_part(4),
+        album_part(5),
+    ]
+    core_repo.stash([(u.update_id, json.dumps(u.to_dict())) for u in updates], 6)
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")], limits={"queue_size": 1})
+    handler = await _album_behind_a_busy_worker(env, env.bridge.replay_pending())
+    assert handler.started == ["x", "y", "alb"]
+    assert env.tg.texts() == ["x", "y", "photo received"]
+    assert core_repo.pending() == []
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_rate_limited_album_drops_its_later_parts(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(
+        tmp_path,
+        core_repo,
+        [group("a", GROUP_A, "count")],
+        limits={"user_burst": 1, "user_per_minute": 0.001},
+    )
+    await env.feed(make_update(1, text="t"))
+    await env.feed(album_part(2), album_part(3), album_part(4))
+    assert env.tg.texts() == ["photos=0 text=t", bridge_mod.RATE_TEXT]
+    assert all(core_repo.is_processed(i) for i in range(1, 5))
+    await asyncio.sleep(0.1)  # window over: the marker is gone
+    assert env.bridge._rejected_albums == {}
+
+
+async def _block_chat_b(env: Env) -> GateHandler:
+    """Chat B's worker blocks on one job and its queue (size 1) is full."""
+    handler = gate(env, GROUP_B)
+    # Backlog dates: chat B's own messages are never rate limited here.
+    await env.bridge.receive([make_update(1, chat_id=GROUP_B, text="b1", date=1)], 2)
+    await asyncio.sleep(0.01)
+    await env.bridge.receive([make_update(2, chat_id=GROUP_B, text="b2", date=1)], 3)
+    return handler
+
+
+async def _release_after(handler: GateHandler, intake: Any) -> None:
+    task = asyncio.create_task(intake)
+    await asyncio.sleep(0.2)  # far past the album window while intake waits on chat B
+    handler.release.set()
+    await asyncio.wait_for(task, timeout=2)
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_stays_whole_while_another_chat_holds_back_intake(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    groups = [group("a", GROUP_A, "count"), group("b", GROUP_B, "gate")]
+    env = build(tmp_path, core_repo, groups, limits={"queue_size": 1})
+    handler = await _block_chat_b(env)
+    batch = [
+        album_part(3, caption="alb"),
+        make_update(4, chat_id=GROUP_B, text="b3", date=1),
+        album_part(5),
+    ]
+    await _release_after(handler, env.bridge.receive(batch, 6))
+    await asyncio.wait_for(env.bridge.join(), timeout=2)
+    assert [t for c, _, t in env.tg.sent if c == GROUP_A] == ["photos=2 text=alb"]
+    assert core_repo.pending() == []
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_rejected_album_is_remembered_while_intake_is_held_back(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    groups = [group("a", GROUP_A, "count"), group("b", GROUP_B, "gate")]
+    limits = {"queue_size": 1, "user_burst": 1, "user_per_minute": 1}
+    env = build(tmp_path, core_repo, groups, limits=limits)
+    await env.feed(make_update(10, text="t"))  # spends chat A's only token
+    handler = await _block_chat_b(env)
+    batch = [album_part(11), make_update(12, chat_id=GROUP_B, text="b3", date=1), album_part(13)]
+    task = asyncio.create_task(env.bridge.receive(batch, 14))
+    await asyncio.sleep(0.2)
+    # A token is back by the time the last part is admitted: only the memory can drop it.
+    env.clock.now += 120
+    handler.release.set()
+    await asyncio.wait_for(task, timeout=2)
+    await asyncio.wait_for(env.bridge.join(), timeout=2)
+    assert [t for c, _, t in env.tg.sent if c == GROUP_A] == [
+        "photos=0 text=t",
+        bridge_mod.RATE_TEXT,
+    ]
+    assert core_repo.pending() == []
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_parts_are_completed_in_one_transaction(
+    tmp_path: Path, core_repo: CoreRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count")])
+    real = core_repo.complete_many
+    calls: list[list[int]] = []
+
+    def spy(update_ids: Sequence[int]) -> int:
+        calls.append(list(update_ids))
+        return real(update_ids)
+
+    monkeypatch.setattr(core_repo, "complete_many", spy)
+    await env.feed(album_part(1), album_part(2), album_part(3))
+    assert calls == [[1, 2, 3]]
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_of_documents_reaches_the_handler_merged(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count")])
+    docs = [
+        make_update(
+            i,
+            text=None,
+            media_group_id="docs",
+            document={"file_id": f"d{i}", "mime_type": "image/png", "file_size": 100},
+        )
+        for i in (1, 2, 3)
+    ]
+    await env.feed(*docs)
+    assert env.tg.texts() == ["photos=0 text=None documents=3"]

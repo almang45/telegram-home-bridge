@@ -28,7 +28,7 @@ def _poller(
     tmp_path: Path, repo: CoreRepository, tg: FakeTelegram, groups: list[dict[str, object]]
 ) -> tuple[Poller, Bridge]:
     config = make_config(tmp_path, groups)
-    router = Router.build(config, REGISTRY, FakeModelClient(), repo, tmp_path)
+    router = Router.build(config, REGISTRY, FakeModelClient(), repo, tmp_path, files=tg)
     bridge = Bridge(tg, router, repo, config)
     return Poller(tg, bridge, repo, tmp_path / "hb", poll_timeout=1), bridge
 
@@ -132,7 +132,7 @@ async def test_heartbeat_stays_fresh_while_intake_waits_for_queue_room(
     monkeypatch.setattr(poller_mod, "HEARTBEAT_EVERY_S", 0.01)
     tg = FakeTelegram([make_update(i, text=f"m{i}") for i in range(1, 4)])
     config = make_config(tmp_path, [group("a", GROUP_A, "gate")], limits={"queue_size": 1})
-    router = Router.build(config, REGISTRY, FakeModelClient(), core_repo, tmp_path)
+    router = Router.build(config, REGISTRY, FakeModelClient(), core_repo, tmp_path, files=tg)
     bridge = Bridge(tg, router, core_repo, config)
     hb = tmp_path / "hb"
     poller = Poller(tg, bridge, core_repo, hb, poll_timeout=1)
@@ -156,7 +156,7 @@ async def test_heartbeat_failure_is_logged(
     config = make_config(tmp_path, [group("a", GROUP_A)])
     bridge = Bridge(
         tg,
-        Router.build(config, REGISTRY, FakeModelClient(), core_repo, tmp_path),
+        Router.build(config, REGISTRY, FakeModelClient(), core_repo, tmp_path, files=tg),
         core_repo,
         config,
     )

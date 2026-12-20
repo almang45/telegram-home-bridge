@@ -4,7 +4,7 @@ from bridge.core.router import Router
 from bridge.handlers import REGISTRY
 from bridge.handlers.echo import EchoHandler
 from bridge.storage.core_repo import CoreRepository
-from tests.fakes import GROUP_A, GROUP_B, FakeModelClient, group, make_config
+from tests.fakes import GROUP_A, GROUP_B, FakeModelClient, FakeTelegram, group, make_config
 
 
 def test_routes_by_chat_and_topic(tmp_path: Path, core_repo: CoreRepository) -> None:
@@ -12,7 +12,9 @@ def test_routes_by_chat_and_topic(tmp_path: Path, core_repo: CoreRepository) -> 
         tmp_path,
         [group("chat", GROUP_A), group("topic", GROUP_A, thread_id=7), group("b", GROUP_B)],
     )
-    router = Router.build(config, REGISTRY, FakeModelClient(), core_repo, tmp_path)
+    router = Router.build(
+        config, REGISTRY, FakeModelClient(), core_repo, tmp_path, files=FakeTelegram()
+    )
     topic = router.resolve(GROUP_A, 7)
     chat = router.resolve(GROUP_A, 8)
     other = router.resolve(GROUP_B, None)

@@ -3,15 +3,17 @@
 import asyncio
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from telegram import Update
 
 from bridge.core.config import AppConfig, load_config
-from bridge.core.model import Image, ModelError
+from bridge.core.model import Image, ModelError, SchemaMismatchError
+from bridge.core.telegram_api import DownloadError, FileTooLargeError
 from bridge.core.updates import Incoming, Reply
 from bridge.handlers.base import HandlerDeps, ScheduledJob
 from bridge.handlers.echo import EchoHandler
@@ -31,6 +33,9 @@ def make_update(
     chat_type: str = "supergroup",
     thread_id: int | None = None,
     photo: bool = False,
+    caption: str | None = None,
+    media_group_id: str | None = None,
+    document: dict[str, Any] | None = None,
     edited: bool = False,
     new_member: int | None = None,
     date: int | None = None,
@@ -49,9 +54,22 @@ def make_update(
         message.update(message_thread_id=thread_id, is_topic_message=True)
     if photo:
         message["photo"] = [
-            {"file_id": f"small{update_id}", "file_unique_id": "s", "width": 1, "height": 1},
-            {"file_id": f"big{update_id}", "file_unique_id": "b", "width": 9, "height": 9},
+            {"file_id": f"small{update_id}", "file_unique_id": "s", "width": 90, "height": 60},
+            {"file_id": f"mid{update_id}", "file_unique_id": "m", "width": 800, "height": 600},
+            {
+                "file_id": f"big{update_id}",
+                "file_unique_id": "b",
+                "width": 2560,
+                "height": 1920,
+                "file_size": 900_000,
+            },
         ]
+    if caption is not None:
+        message["caption"] = caption
+    if media_group_id is not None:
+        message["media_group_id"] = media_group_id
+    if document is not None:
+        message["document"] = {"file_unique_id": "d", **document}
     if new_member is not None:
         message["new_chat_members"] = [{"id": new_member, "is_bot": True, "first_name": "bot"}]
     message.update(service or {})
@@ -90,6 +108,8 @@ class FakeTelegram:
         self.sent: list[tuple[int, int | None, str]] = []
         self.left: list[int] = []
         self.answered: list[str] = []
+        self.files: dict[str, bytes] = {}
+        self.downloads: list[str] = []
         self.block = False
 
     async def get_updates(self, offset: int | None, timeout: int) -> Sequence[Update]:
@@ -112,6 +132,15 @@ class FakeTelegram:
 
     async def answer_callback(self, callback_id: str) -> None:
         self.answered.append(callback_id)
+
+    async def download(self, file_id: str, max_bytes: int) -> bytes:
+        self.downloads.append(file_id)
+        data = self.files.get(file_id)
+        if data is None:
+            raise DownloadError("BadRequest")
+        if len(data) > max_bytes:
+            raise FileTooLargeError(len(data), max_bytes)
+        return data
 
     def texts(self, chat_id: int | None = None) -> list[str]:
         return [t for c, _, t in self.sent if chat_id is None or c == chat_id]
@@ -138,6 +167,41 @@ class FakeModelClient:
         return schema.model_validate({"text": f"model:{prompt}"})
 
 
+@dataclass(frozen=True)
+class ModelCall:
+    schema: type[BaseModel]
+    model: str
+    system: str
+    prompt: str
+    images: tuple[Image, ...]
+
+
+class ScriptedModel:
+    """Answers each call with the next scripted payload, validated like the real client."""
+
+    def __init__(self, *responses: dict[str, Any] | ModelError) -> None:
+        self.responses = list(responses)
+        self.calls: list[ModelCall] = []
+
+    async def complete[T: BaseModel](
+        self,
+        schema: type[T],
+        *,
+        model: str,
+        system: str,
+        prompt: str,
+        images: Sequence[Image] = (),
+    ) -> T:
+        self.calls.append(ModelCall(schema, model, system, prompt, tuple(images)))
+        response = self.responses.pop(0)
+        if isinstance(response, ModelError):
+            raise response
+        try:
+            return schema.model_validate(response)
+        except ValidationError:
+            raise SchemaMismatchError(schema.__name__) from None
+
+
 class ModelHandler(EchoHandler):
     async def handle_message(self, message: Incoming) -> Sequence[Reply]:
         answer = await self._deps.model.complete(
@@ -154,6 +218,12 @@ class CarefulHandler(ModelHandler):
             return await super().handle_message(message)
         except ModelError:
             return [Reply("fallback")]
+
+
+class PhotoCountHandler(EchoHandler):
+    async def handle_message(self, message: Incoming) -> Sequence[Reply]:
+        docs = f" documents={len(message.documents)}" if message.documents else ""
+        return [Reply(f"photos={len(message.photos)} text={message.text}{docs}")]
 
 
 class BoomHandler(EchoHandler):
@@ -188,6 +258,7 @@ REGISTRY = {
     "model": ModelHandler,
     "careful": CarefulHandler,
     "boom": BoomHandler,
+    "count": PhotoCountHandler,
     "gate": GateHandler,
 }
 

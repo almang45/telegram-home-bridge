@@ -37,7 +37,9 @@ async def run(
     repo = CoreRepository.open(settings.bridge_data_dir)
     try:
         repo.prune_processed(PROCESSED_RETENTION_DAYS)
-        router = Router.build(config, REGISTRY, model, repo, settings.bridge_data_dir)
+        router = Router.build(
+            config, REGISTRY, model, repo, settings.bridge_data_dir, files=telegram
+        )
         bridge = Bridge(telegram, router, repo, config)
         log.info("bridge started", extra={"groups": len(config.groups)})
         try:

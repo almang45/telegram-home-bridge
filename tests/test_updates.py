@@ -1,6 +1,6 @@
 from telegram import Update
 
-from bridge.core.updates import from_update
+from bridge.core.updates import Document, from_update
 from tests.fakes import ALICE, GROUP_A, callback_update, make_update
 
 
@@ -17,10 +17,26 @@ def test_message() -> None:
     assert inc.queue_key == (GROUP_A, None)
 
 
-def test_photo_uses_largest_size_and_caption() -> None:
-    inc = from_update(make_update(3, photo=True, text=None))
+def test_photo_keeps_every_size_caption_and_album() -> None:
+    inc = from_update(make_update(3, photo=True, text=None, caption="1 piring", media_group_id="g"))
     assert inc is not None
-    assert inc.photo_file_id == "big3"
+    [sizes] = inc.photos
+    assert [s.file_id for s in sizes] == ["small3", "mid3", "big3"]
+    assert (sizes[-1].width, sizes[-1].height, sizes[-1].file_size) == (2560, 1920, 900_000)
+    assert (inc.text, inc.media_group_id, inc.user_name, inc.documents) == (
+        "1 piring",
+        "g",
+        "u",
+        (),
+    )
+
+
+def test_document_is_kept() -> None:
+    doc = {"file_id": "d1", "mime_type": "application/pdf", "file_size": 10}
+    inc = from_update(make_update(3, text=None, document=doc))
+    assert inc is not None
+    assert inc.documents == (Document("d1", "application/pdf", 10),)
+    assert inc.photos == ()
 
 
 def test_edited_message_is_not_handled() -> None:
