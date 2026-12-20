@@ -76,7 +76,6 @@ CORRECT_CLARIFY_TEXT = (
     "Aku kurang yakin dengan koreksinya, catatan belum diubah. Balas (reply) lagi pesan "
     'catatan makanannya dengan koreksi yang lebih jelas, misalnya "nasinya cuma 100 g".'
 )
-CORRECT_DELETED_TEXT = "Catatan ini sudah dibatalkan. Kirim ulang makanannya untuk mencatat."
 SAVED_HEADER = "✅ Tersimpan"
 AUTO_SAVED_HEADER = "✅ Tersimpan otomatis"
 

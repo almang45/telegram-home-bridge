@@ -95,7 +95,8 @@ class CalorieHandler:
             # Commands are answered from the database alone, never with a model call.
             return await self._command(message, user, text)
         replied = self._replied_bot_meal(message)
-        if replied is not None and not has_media:
+        # A reply to a cancelled meal has nothing to correct: it is logged as a new meal.
+        if replied is not None and replied.status != "deleted" and not has_media:
             return await self._correct(message, user, replied, text)
         stored = self._repo.meal_by_source(message.chat_id, message.message_id)
         if stored is not None and self._repo.revive_unseen(stored.id, self._now()):
@@ -279,8 +280,6 @@ class CalorieHandler:
         if meal.telegram_id != user.telegram_id:
             log.info("calorie.correction_rejected", extra={"reason": "not_owner"})
             return [Reply(render.NOT_OWNER_CORRECT_TEXT, reply_to)]
-        if meal.status == "deleted":
-            return [Reply(render.CORRECT_DELETED_TEXT, reply_to)]
         if self._repo.corrected_by(meal.id, reply_to):
             # Replayed after a crash between saving and completing: no second model call.
             log.info("calorie.replayed", extra={"meal_id": meal.id})

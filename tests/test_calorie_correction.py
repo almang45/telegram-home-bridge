@@ -102,13 +102,16 @@ async def test_only_the_owner_can_correct(tmp_path: Path) -> None:
     assert env.repo.history(m.id) == []
 
 
-async def test_cancelled_meal_is_not_corrected(tmp_path: Path) -> None:
-    env = build_env(tmp_path, meal_payload(NASI_GORENG))
+async def test_reply_to_a_cancelled_meal_is_a_new_meal(tmp_path: Path) -> None:
+    env = build_env(tmp_path, meal_payload(NASI_GORENG), meal_payload(TELUR))
     first = await logged(env)
     await env.handler.handle_callback(press(2, first.buttons[2].data))
-    out = await env.handler.handle_message(reply_to_meal(3, "nasinya 100g"))
-    assert out == [Reply(render.CORRECT_DELETED_TEXT, 30)]
-    assert len(env.model.calls) == 1
+    reply = only_reply(await env.handler.handle_message(reply_to_meal(3, "telur 1")), sent_as=501)
+    assert reply.buttons
+    assert meal_count(env) == 2
+    assert "<logged_items>" not in env.model.calls[1].prompt
+    assert (old := env.repo.meal_by_source(GROUP_A, 10)) is not None
+    assert (old.status, old.total_kcal) == ("deleted", 520)
 
 
 @pytest.mark.parametrize(

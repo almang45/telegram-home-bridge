@@ -143,7 +143,6 @@ _FIXED = {
     render.CANCELLED_TEXT,
     render.CORRECTED_TEXT,
     render.NOT_OWNER_CORRECT_TEXT,
-    render.CORRECT_DELETED_TEXT,
     render.CORRECT_CLARIFY_TEXT,
     *render.PHOTO_TEXT.values(),
     *render.CLARIFY_TEXT.values(),

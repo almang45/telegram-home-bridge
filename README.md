@@ -93,9 +93,10 @@ A group with `handler: calorie` logs meals per person from a photo, an album or 
   that meal with one model call from its stored items plus the reply as data; the photo is not
   downloaded or sent again. The same row is updated and saved, its old values are appended to
   `meals.history`, and the bot message is edited (header "Dikoreksi", new day total). Only the
-  meal's owner can correct it; a cancelled meal cannot be corrected; `out_of_scope`, a low
-  confidence or a model error leave the meal unchanged with the usual fixed reply. A photo
-  reply, or a reply to any other message, is logged as a new meal.
+  meal's owner can correct it; `out_of_scope` or a model error leave the meal unchanged with the
+  usual fixed reply, and a low confidence leaves it unchanged and asks for another reply to the
+  meal message. A photo reply, a reply to a cancelled meal, or a reply to any other message, is
+  logged as a new meal.
   Meals nobody confirms are saved after `auto_confirm_after_min`; a meal whose reply never
   reached the chat is dropped instead, and never counts in "Hari ini" (a replay after a crash
   offers it again with fresh buttons). Auto-confirm only touches meals of the group's current chat. A button only works on
