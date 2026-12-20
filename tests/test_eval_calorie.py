@@ -1,6 +1,9 @@
 """#25: the offline evaluation script, run here against a scripted model (never the real one)."""
 
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -215,3 +218,18 @@ def test_tracked_sample_is_a_valid_set() -> None:
     manifest = load_manifest(SAMPLE)
     assert manifest.cases
     assert all(not c.photos for c in manifest.cases)  # no photos in git
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
+@pytest.mark.parametrize(("extra", "has_flag"), [([], False), (["MODEL=claude-haiku-5-5"], True)])
+def test_make_eval_passes_a_model_only_when_set(extra: list[str], has_flag: bool) -> None:
+    root = SAMPLE.parent.parent
+    dry = subprocess.run(  # noqa: S603
+        ["make", "-n", "eval", "SET=eval/sample", *extra],  # noqa: S607
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+        env={k: v for k, v in os.environ.items() if k != "MODEL"},
+    ).stdout
+    assert ("--model" in dry) == has_flag
