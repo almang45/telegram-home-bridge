@@ -1,0 +1,85 @@
+import logging
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from bridge.core.config import ConfigError, load_config, load_settings
+
+EXAMPLE = Path(__file__).parent.parent / "config" / "groups.example.yaml"
+HANDLERS = frozenset({"echo"})
+
+
+def _group(**overrides: Any) -> dict[str, Any]:
+    return {"name": "g", "chat_id": -1, "handler": "echo", "allowed_users": [1], **overrides}
+
+
+def _load(tmp_path: Path, data: object) -> Any:
+    path = tmp_path / "groups.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return load_config(path, data_dir=tmp_path, handlers=HANDLERS)
+
+
+def test_example_config_is_valid(tmp_path: Path) -> None:
+    config = load_config(EXAMPLE, data_dir=tmp_path, handlers=HANDLERS)
+    pantry = config.groups[1]
+    assert pantry.db == (tmp_path / "pantry.db").resolve()
+    assert config.model_for(config.groups[0]) == "claude-sonnet-5-5"
+    assert config.model_for(pantry) == "claude-haiku-5-5"
+
+
+@pytest.mark.parametrize(
+    ("data", "field"),
+    [
+        ({"groups": [_group(), _group(name="h")]}, "duplicate chat_id"),
+        ({"groups": [_group(), _group(chat_id=-1, thread_id=None, name="h")]}, "duplicate"),
+        ({"groups": [_group(handler="calorie")]}, "groups.0.handler"),
+        ({"groups": [_group(db="../escape.db")]}, "groups.0.db"),
+        ({"groups": [_group(db="/etc/x.db")]}, "groups.0.db"),
+        ({"groups": [_group(tz="Mars/Olympus")]}, "groups.0.tz"),
+        ({"groups": [_group(chat_id="abc")]}, "groups.0.chat_id"),
+        ({"groups": [_group(allowed_users=[])]}, "groups.0.allowed_users"),
+        ({"groups": [_group(typo=1)]}, "groups.0.typo"),
+        ({"groups": []}, "groups"),
+        ({"groups": [_group(), _group(chat_id=-2)]}, "duplicate group name"),
+    ],
+)
+def test_invalid_config_names_the_field(tmp_path: Path, data: object, field: str) -> None:
+    with pytest.raises(ConfigError, match=field.replace(".", r"\.")):
+        _load(tmp_path, data)
+
+
+def test_same_chat_different_threads_allowed(tmp_path: Path) -> None:
+    config = _load(tmp_path, {"groups": [_group(thread_id=1), _group(name="h", thread_id=2)]})
+    assert len(config.groups) == 2
+
+
+def test_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="cannot read"):
+        load_config(tmp_path / "nope.yaml", data_dir=tmp_path, handlers=HANDLERS)
+
+
+def test_invalid_yaml(tmp_path: Path) -> None:
+    path = tmp_path / "groups.yaml"
+    path.write_text("groups: [", encoding="utf-8")
+    with pytest.raises(ConfigError, match="invalid YAML"):
+        load_config(path, data_dir=tmp_path, handlers=HANDLERS)
+
+
+def test_missing_secret_names_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake")
+    with pytest.raises(ConfigError, match="telegram_bot_token"):
+        load_settings()
+
+
+def test_secrets_not_in_repr_or_logs(
+    secrets_env: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = load_settings()
+    logging.getLogger("t").info("settings %s %r", settings, settings)
+    rendered = repr(settings) + str(settings) + caplog.text + settings.model_dump_json()
+    for name in ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"):
+        assert secrets_env[name] not in rendered
+    assert settings.telegram_bot_token.get_secret_value() == secrets_env["TELEGRAM_BOT_TOKEN"]

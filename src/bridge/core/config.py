@@ -1,0 +1,143 @@
+"""Configuration: secrets from the environment, routing from groups.yaml, validated at start."""
+
+from collections import Counter
+from collections.abc import Collection
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_MODEL = "claude-sonnet-5-5"
+
+
+class ConfigError(Exception):
+    """Configuration is unusable; the message names the offending fields, never their values."""
+
+
+class Settings(BaseSettings):
+    """Process settings read from the environment only, so secrets never live in a file."""
+
+    model_config = SettingsConfigDict(extra="ignore", frozen=True)
+
+    telegram_bot_token: SecretStr
+    anthropic_api_key: SecretStr
+    bridge_data_dir: Path = Path("/data")
+    bridge_config_file: Path = Path("config/groups.yaml")
+
+
+@dataclass(frozen=True)
+class _Context:
+    data_dir: Path
+    handlers: Collection[str]
+
+
+class Group(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1)
+    chat_id: int
+    thread_id: int | None = None
+    handler: str
+    allowed_users: tuple[int, ...] = Field(min_length=1)
+    model: str | None = None
+    intents: tuple[str, ...] = ()
+    db: Path | None = None
+    tz: str = "UTC"
+
+    @field_validator("handler")
+    @classmethod
+    def _handler_registered(cls, value: str, info: ValidationInfo) -> str:
+        handlers = _ctx(info).handlers
+        if value not in handlers:
+            raise ValueError(f"unknown handler {value!r}; registered: {sorted(handlers)}")
+        return value
+
+    @field_validator("db")
+    @classmethod
+    def _db_under_data_dir(cls, value: Path | None, info: ValidationInfo) -> Path | None:
+        if value is None:
+            return None
+        data_dir = _ctx(info).data_dir.resolve()
+        resolved = (data_dir / value).resolve()
+        if not resolved.is_relative_to(data_dir):
+            raise ValueError(f"must be under {data_dir}")
+        return resolved
+
+    @field_validator("tz")
+    @classmethod
+    def _tz_known(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown time zone {value!r}") from exc
+        return value
+
+
+class AppConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    default_model: str = DEFAULT_MODEL
+    admin_user_ids: tuple[int, ...] = ()
+    groups: tuple[Group, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_routes(self) -> Self:
+        counts = Counter((g.chat_id, g.thread_id) for g in self.groups)
+        dupes = [route for route, n in counts.items() if n > 1]
+        if dupes:
+            raise ValueError(f"duplicate chat_id/thread_id: {dupes}")
+        names = Counter(g.name for g in self.groups)
+        if dupe_names := [n for n, c in names.items() if c > 1]:
+            raise ValueError(f"duplicate group name: {dupe_names}")
+        return self
+
+    def model_for(self, group: Group) -> str:
+        return group.model or self.default_model
+
+
+def _ctx(info: ValidationInfo) -> _Context:
+    if not isinstance(info.context, _Context):
+        raise TypeError("validate AppConfig through load_config()")
+    return info.context
+
+
+def format_validation_error(exc: ValidationError) -> str:
+    # include_input=False keeps secret and user values out of the message.
+    parts = []
+    for err in exc.errors(include_input=False, include_url=False):
+        loc = ".".join(str(p) for p in err["loc"]) or "<root>"
+        parts.append(f"{loc}: {err['msg']}")
+    return "; ".join(parts)
+
+
+def load_settings() -> Settings:
+    try:
+        return Settings()  # type: ignore[call-arg]  # fields come from the environment
+    except ValidationError as exc:
+        raise ConfigError(f"environment: {format_validation_error(exc)}") from None
+
+
+def load_config(path: Path, *, data_dir: Path, handlers: Collection[str]) -> AppConfig:
+    try:
+        raw: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ConfigError(f"{path}: cannot read: {exc.strerror}") from exc
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: invalid YAML: {exc}") from exc
+    try:
+        return AppConfig.model_validate(raw, context=_Context(data_dir, handlers))
+    except ValidationError as exc:
+        raise ConfigError(f"{path}: {format_validation_error(exc)}") from None
