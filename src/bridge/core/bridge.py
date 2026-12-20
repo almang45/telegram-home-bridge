@@ -39,13 +39,20 @@ class _Album:
     """Parts of one media group, handled as a single message once no part arrived for a while.
 
     The window only runs once the worker picks the album up: while it waits in a full queue or
-    behind a long model call (live or on replay), every later part still joins it.
+    behind a long model call (live or on replay), every later part still joins it. While intake
+    is held back by any full queue, the window does not run out either.
     """
 
-    def __init__(self, first: Incoming, on_close: Callable[["_Album"], None]) -> None:
+    def __init__(
+        self,
+        first: Incoming,
+        on_close: Callable[["_Album"], None],
+        held: Callable[[], bool],
+    ) -> None:
         self.parts = [first]
         self.closed = asyncio.Event()
         self._on_close = on_close
+        self._held = held
         self._timer: asyncio.TimerHandle | None = None
 
     def add(self, part: Incoming) -> bool:
@@ -65,10 +72,22 @@ class _Album:
             self._restart()
         await self.closed.wait()
 
+    def rearm(self) -> None:
+        """Give a running window its full length again (intake was just released)."""
+        if self._timer is not None and not self.closed.is_set():
+            self._restart()
+
     def _restart(self) -> None:
         if self._timer is not None:
             self._timer.cancel()
-        self._timer = asyncio.get_running_loop().call_later(ALBUM_WINDOW_S, self._close)
+        self._timer = asyncio.get_running_loop().call_later(ALBUM_WINDOW_S, self._expire)
+
+    def _expire(self) -> None:
+        # Later parts cannot be admitted while intake waits for room, so they may still come.
+        if self._held():
+            self._restart()
+        else:
+            self._close()
 
     def _close(self) -> None:
         if self._timer is not None:
@@ -122,6 +141,8 @@ class Bridge:
         self._albums: dict[AlbumKey, _Album] = {}
         # Albums whose first part was rate limited: later parts are dropped, not handled alone.
         self._rejected_albums: dict[AlbumKey, asyncio.TimerHandle] = {}
+        # Admits waiting for room in a full queue; album windows do not run out meanwhile.
+        self._intake_blocked = 0
         self._draining = False
 
     async def receive(self, updates: Sequence[Update], next_offset: int) -> None:
@@ -194,14 +215,17 @@ class Bridge:
                 self._reject_album(album_key)
             return
         queue = self._queue_for(incoming.queue_key)
-        if queue.full():
-            log.info("update.backpressure", extra={"queue_size": queue.maxsize})
         album = None
         if album_key is not None:
-            album = self._albums[album_key] = _Album(incoming, self._forget_album(album_key))
-        # Waits for room: the poller stops fetching and Telegram holds later updates.
-        # shortcut: a full queue also holds back other chats; per-chat intake if that bites.
-        await queue.put(_Job(incoming, route, correlation_id, album))
+            album = self._albums[album_key] = _Album(
+                incoming, self._forget_album(album_key), lambda: self._intake_blocked > 0
+            )
+        job = _Job(incoming, route, correlation_id, album)
+        if queue.full():
+            log.info("update.backpressure", extra={"queue_size": queue.maxsize})
+            await self._put_blocked(queue, job)
+        else:
+            queue.put_nowait(job)
         log.info("update.queued", extra={"handler": route.group.handler, "backlog": backlog})
 
     async def _within_rate(self, incoming: Incoming, user_id: int) -> bool:
@@ -248,14 +272,35 @@ class Bridge:
             extra={**ids, "action": "set chat_id to new_chat_id in groups.yaml and restart"},
         )
 
+    async def _put_blocked(self, queue: asyncio.Queue[_Job], job: _Job) -> None:
+        # Waits for room: the poller stops fetching and Telegram holds later updates.
+        # shortcut: a full queue also holds back other chats; per-chat intake if that bites.
+        self._intake_blocked += 1
+        try:
+            await queue.put(job)
+        finally:
+            self._intake_blocked -= 1
+        if self._intake_blocked == 0:
+            # Parts held back with intake arrive now: every open window starts over.
+            for album in self._albums.values():
+                album.rearm()
+            for key in list(self._rejected_albums):
+                self._reject_album(key)
+
     def _reject_album(self, key: AlbumKey) -> None:
         # Each dropped part extends the window, like a part joining an open album.
         old = self._rejected_albums.get(key)
         if old is not None:
             old.cancel()
         self._rejected_albums[key] = asyncio.get_running_loop().call_later(
-            ALBUM_WINDOW_S, self._rejected_albums.pop, key, None
+            ALBUM_WINDOW_S, self._expire_rejected, key
         )
+
+    def _expire_rejected(self, key: AlbumKey) -> None:
+        if self._intake_blocked:
+            self._reject_album(key)
+        else:
+            self._rejected_albums.pop(key, None)
 
     def _forget_album(self, key: AlbumKey) -> Callable[[_Album], None]:
         def forget(album: _Album) -> None:
@@ -319,8 +364,7 @@ class Bridge:
             log.exception("handler.failed")
             replies = [Reply(FAILED_TEXT, inc.message_id)]
         # Completed before sending: a crash now loses a reply instead of sending it twice.
-        for part in parts:
-            self._complete(part.update_id)
+        self._complete(*(part.update_id for part in parts))
         log.info(
             "handler.done",
             extra={
@@ -332,8 +376,9 @@ class Bridge:
             await self._answer_callback(inc.callback_id)
         await self._send(inc, replies)
 
-    def _complete(self, update_id: int) -> None:
-        if not self._repo.complete(update_id):
+    def _complete(self, *update_ids: int) -> None:
+        # One transaction for an album: a crash between parts must not replay the rest alone.
+        if self._repo.complete_many(update_ids) < len(update_ids):
             log.warning("update.already_processed")
 
     async def _send(self, inc: Incoming, replies: Sequence[Reply]) -> None:

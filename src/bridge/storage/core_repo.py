@@ -75,9 +75,18 @@ class CoreRepository:
 
     def complete(self, update_id: int) -> bool:
         """Move the update from inbox to processed_updates; False when it was already done."""
+        return self.complete_many([update_id]) == 1
+
+    def complete_many(self, update_ids: Sequence[int]) -> int:
+        """Complete several updates in one transaction; returns how many were not done before.
+
+        An album is completed as a whole: a crash between parts must not replay the rest.
+        """
         with self._tx():
-            self._conn.execute("DELETE FROM inbox WHERE update_id = ?", (update_id,))
-            fresh = self.mark_processed(update_id)
+            fresh = 0
+            for update_id in update_ids:
+                self._conn.execute("DELETE FROM inbox WHERE update_id = ?", (update_id,))
+                fresh += self.mark_processed(update_id)
         self._checkpoint()
         return fresh
 

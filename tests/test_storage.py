@@ -151,3 +151,18 @@ def test_completed_message_text_is_not_left_on_disk(tmp_path: Path) -> None:
     assert all(marker.encode() not in f.read_bytes() for f in files if f.exists())
     assert repo._conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
     repo.close()
+
+
+def test_complete_many_is_all_or_nothing(core_repo: CoreRepository) -> None:
+    core_repo.stash([(1, "{}"), (2, "{}"), (3, "{}")], 4)
+    core_repo._conn.execute(
+        "CREATE TEMP TRIGGER boom BEFORE INSERT ON processed_updates"
+        " WHEN NEW.update_id = 2 BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        core_repo.complete_many([1, 2, 3])
+    assert [u for u, _ in core_repo.pending()] == [1, 2, 3]
+    core_repo._conn.execute("DROP TRIGGER boom")
+    assert core_repo.complete_many([1, 2, 3]) == 3
+    assert core_repo.complete_many([3, 4]) == 1
+    assert core_repo.pending() == []
