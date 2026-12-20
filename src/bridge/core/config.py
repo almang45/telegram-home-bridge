@@ -66,6 +66,8 @@ class CalorieSettings(BaseModel):
 
     # Starting target for a user's first message; their row keeps it afterwards.
     daily_target_kcal: int = Field(default=2000, ge=500, le=10000)
+    # Long side of photos sent to the model; image input tokens grow with the pixel count.
+    photo_max_side_px: int = Field(default=1568, ge=200, le=8000)
 
 
 class Group(BaseModel):
