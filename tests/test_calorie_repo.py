@@ -266,4 +266,8 @@ def test_v020_database_upgrades_with_its_rows(tmp_path: Path) -> None:
     # New tables work on the upgraded file, and old meals can feed them.
     assert repo.save_preset(1, "soto", old, NOW) is False
     assert [p.name for p in repo.presets(1)] == ["soto"]
+    assert repo.meal_undone_by(-5, 12) is None
+    assert repo.undo_meal(old, 12)
+    assert (undone := repo.meal_undone_by(-5, 12)) is not None
+    assert (undone.id, undone.status) == (old.id, "deleted")
     repo.close()

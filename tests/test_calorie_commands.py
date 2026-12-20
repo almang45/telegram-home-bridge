@@ -346,3 +346,15 @@ async def test_undo_skips_a_meal_whose_reply_never_went_out(env: Env) -> None:
     assert out[1] == Edit(seen, render.CANCELLED_TEXT)
     meals = [env.repo.meal_by_source(GROUP_A, source) for source in (10, 20)]
     assert [m.status if m else None for m in meals] == ["deleted", "pending"]
+
+
+async def test_replayed_undo_deletes_nothing_more(env: Env) -> None:
+    await log_meal(env, 1)
+    second = await log_meal(env, 2)
+    first_out = await env.handler.handle_message(msg(3, "/undo"))
+    # The same /undo again, as after a crash before its update was marked done.
+    again = await env.handler.handle_message(msg(3, "/undo"))
+    assert again == first_out
+    assert again[1] == Edit(second, render.CANCELLED_TEXT)
+    meals = [env.repo.meal_by_source(GROUP_A, source) for source in (10, 20)]
+    assert [m.status if m else None for m in meals] == ["pending", "deleted"]

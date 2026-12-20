@@ -178,6 +178,21 @@ class CalorieRepository:
         ).fetchone()
         return None if row is None else _meal(row)
 
+    def undo_meal(self, meal: Meal, by_message_id: int) -> bool:
+        """Delete a meal for an /undo message; False when its status changed meanwhile."""
+        cur = self._conn.execute(
+            "UPDATE meals SET status = 'deleted', undone_by_message_id = ?"
+            " WHERE id = ? AND status = ?",
+            (by_message_id, meal.id, meal.status),
+        )
+        return cur.rowcount == 1
+
+    def meal_undone_by(self, chat_id: int, message_id: int) -> Meal | None:
+        row = self._conn.execute(
+            f"{_SELECT} WHERE chat_id = ? AND undone_by_message_id = ?", (chat_id, message_id)
+        ).fetchone()
+        return None if row is None else _meal(row)
+
     def set_bot_message(self, meal_id: int, bot_message_id: int) -> None:
         self._conn.execute(
             "UPDATE meals SET bot_message_id = ? WHERE id = ?", (bot_message_id, meal_id)
