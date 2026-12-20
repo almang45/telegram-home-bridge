@@ -23,10 +23,8 @@ def test_photo_uses_largest_size_and_caption() -> None:
     assert inc.photo_file_id == "big3"
 
 
-def test_edited_message() -> None:
-    inc = from_update(make_update(3, edited=True))
-    assert inc is not None
-    assert inc.kind == "edited_message"
+def test_edited_message_is_not_handled() -> None:
+    assert from_update(make_update(3, edited=True)) is None
 
 
 def test_forum_topic_sets_thread() -> None:

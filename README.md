@@ -21,9 +21,11 @@ the calorie (M2) and inventory (M5) handlers do not exist yet.
 
 ### Message flow
 
-1. `getUpdates` long polling (no webhook, no inbound port), limited to `message`, `edited_message`,
-   `callback_query`. Each batch is written to the `core.db` inbox together with the next offset,
-   so a crash never loses an update Telegram has already let go of.
+1. `getUpdates` long polling (no webhook, no inbound port), limited to `message` and
+   `callback_query`. Edited messages are not requested: handlers have no edit semantics yet (M2),
+   so an edit is neither a new message nor a correction. Each batch is written to the `core.db`
+   inbox together with the next offset, so a crash never loses an update Telegram has already let
+   go of.
 2. Allowlist: unknown chats are dropped (the bot leaves unknown groups), unknown users and private
    chats from non-admins are dropped, all logged at WARNING without replying.
    A group upgraded to a supergroup gets a new chat id: the bot stays, logs `chat.migrated` with

@@ -59,7 +59,7 @@ async def test_adapter_calls_bot_api() -> None:
         await tg.answer_callback("cb")
     calls = dict(request.calls)
     assert calls["getUpdates"]["offset"] == 7
-    assert calls["getUpdates"]["allowed_updates"] == ["message", "edited_message", "callback_query"]
+    assert calls["getUpdates"]["allowed_updates"] == ["message", "callback_query"]
     sends = [p for name, p in request.calls if name == "sendMessage"]
     assert sends[0]["message_thread_id"] == 3
     assert sends[0]["reply_parameters"]["message_id"] == 9

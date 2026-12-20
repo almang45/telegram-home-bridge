@@ -6,13 +6,15 @@ from typing import Literal
 
 from telegram import Message, Update
 
-ALLOWED_UPDATES = ("message", "edited_message", "callback_query")
+# No edited_message: handlers have no edit semantics yet (M2), and acting on an edit as a new
+# message would double-log a meal. Re-add with an explicit edit path.
+ALLOWED_UPDATES = ("message", "callback_query")
 
 
 @dataclass(frozen=True)
 class Incoming:
     update_id: int
-    kind: Literal["message", "edited_message", "callback_query"]
+    kind: Literal["message", "callback_query"]
     chat_id: int
     chat_type: str
     thread_id: int | None
@@ -54,12 +56,12 @@ def from_update(update: Update) -> Incoming | None:
             callback_id=cb.id,
             callback_data=cb.data,
         )
-    message = update.message or update.edited_message
+    message = update.message
     if message is None:
         return None
     return Incoming(
         update_id=update.update_id,
-        kind="message" if update.message is not None else "edited_message",
+        kind="message",
         chat_id=message.chat.id,
         chat_type=message.chat.type,
         thread_id=_thread_id(message.message_thread_id, message.is_topic_message),
