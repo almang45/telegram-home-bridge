@@ -16,7 +16,7 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable
 
-# Claude Code native binary, pinned. Checksums are copied from the release's manifest.json after
+# Claude Code native binary for the local `bundled` image only, pinned. Checksums are copied from the release's manifest.json after
 # verifying manifest.json.sig against Anthropic's release key 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE.
 FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS claude
 ARG TARGETARCH
@@ -59,7 +59,6 @@ RUN groupadd --gid 10001 bridge \
  && install -d -o 10001 -g 10001 -m 0750 /data
 
 COPY --from=builder /app/.venv /app/.venv
-COPY --from=claude /claude /usr/local/bin/claude
 WORKDIR /app
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -71,3 +70,9 @@ USER 10001:10001
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["bridge-healthcheck"]
 ENTRYPOINT ["bridge"]
+
+# Local image only (`make build`): the Claude Code binary is Anthropic's proprietary software and
+# must not be redistributed, so CI builds, scans and publishes `--target runtime`, which never
+# builds the `claude` stage.
+FROM runtime AS bundled
+COPY --from=claude /claude /usr/local/bin/claude

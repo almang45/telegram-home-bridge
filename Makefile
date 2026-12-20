@@ -11,9 +11,10 @@ lint:
 test:
 	uv run pytest
 
-# podman drops HEALTHCHECK from OCI-format images, hence --format docker
+# podman drops HEALTHCHECK from OCI-format images, hence --format docker.
+# `bundled` adds the Claude Code CLI; CI builds only `runtime`, which has no binary to redistribute.
 build:
-	$(CONTAINER) build $(if $(filter podman,$(CONTAINER)),--format docker) -t $(IMAGE) .
+	$(CONTAINER) build $(if $(filter podman,$(CONTAINER)),--format docker) --target bundled -t $(IMAGE) .
 
 run:
 	mkdir -p data

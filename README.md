@@ -111,7 +111,7 @@ uv sync --locked
 uv run pre-commit install   # installs pre-commit and commit-msg hooks
 make lint test
 make run                    # BRIDGE_DATA_DIR=./data
-make build                  # container image via podman (CONTAINER=docker to override)
+make build                  # local `bundled` image via podman (CONTAINER=docker to override)
 ```
 
 Run the image the way production does (`--read-only` keeps a tmpfs on `/tmp` for the heartbeat;
@@ -166,13 +166,16 @@ never logged, and redacted from log lines. Do not also set `ANTHROPIC_API_KEY` o
 - One call has a hard limit of 200 s (3 API attempts x 60 s via `API_TIMEOUT_MS` and
   `CLAUDE_CODE_MAX_RETRIES=2`, plus start-up); the CLI's process group is then killed, as on
   shutdown. `message_timeout_s` must be at least 30 s (photos) + 205 s.
-- The container image installs the Claude Code native binary at a pinned version, checked against
-  the SHA-256 from the release's signed `manifest.json` (see `Dockerfile`). Claude Code is
-  Anthropic's proprietary software under its own terms
-  ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)): the binary must
-  not be modified, and shipping it inside a product for others falls under the Commercial Terms.
-  The image is meant for the owner's own use; CI pushes it to GHCR on `v*` tags, so keep that
-  package private.
+- Two image targets. `runtime` has no Claude Code binary: CI builds, scans and publishes only
+  this one (also the image on GHCR and the CI `image` artifact). `bundled` = `runtime` plus the
+  Claude Code native binary at a pinned version, checked against the SHA-256 from the release's
+  signed `manifest.json` (see `Dockerfile`). The repo is public and Claude Code is Anthropic's
+  proprietary software ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance):
+  the binary must not be modified, and shipping it to others falls under the Commercial Terms),
+  so the binary is never redistributed: build `bundled` yourself on the host that runs the bot
+  (`make build`, or `podman build --format docker --target bundled -t telegram-home-bridge .`) and
+  run that image. The GHCR `runtime` image cannot call the model: it exits 78 with
+  `claude CLI not found on PATH`.
 
 Local run: install Claude Code (`curl -fsSL https://claude.ai/install.sh | bash`), then
 
