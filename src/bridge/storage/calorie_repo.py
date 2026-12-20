@@ -92,11 +92,17 @@ class CalorieRepository:
             " VALUES (?, ?, ?, ?)",
             (telegram_id, name, default_target_kcal, tz),
         )
+        user = self.user(telegram_id)
+        if user is None:
+            raise RuntimeError("user row missing after insert")
+        return user
+
+    def user(self, telegram_id: int) -> User | None:
         row = self._conn.execute(
             "SELECT telegram_id, name, daily_target_kcal, tz FROM users WHERE telegram_id = ?",
             (telegram_id,),
         ).fetchone()
-        return User(int(row[0]), row[1], int(row[2]), str(row[3]))
+        return None if row is None else User(int(row[0]), row[1], int(row[2]), str(row[3]))
 
     def add_meal(self, meal: NewMeal, now: datetime) -> Meal:
         try:
@@ -151,13 +157,36 @@ class CalorieRepository:
         )
         return cur.rowcount == 1
 
-    def day_total_kcal(self, telegram_id: int, day: date, tz: ZoneInfo) -> float:
-        """Sum of pending and confirmed meals eaten on `day` in the user's time zone."""
+    def stale_pending(self, created_before: datetime, chat_id: int) -> list[Meal]:
+        """Pending meals of one chat created before the cutoff, oldest first."""
+        rows = self._conn.execute(
+            f"{_SELECT} WHERE status = 'pending' AND chat_id = ? AND created_at < ? ORDER BY id",
+            (chat_id, _utc(created_before)),
+        ).fetchall()
+        return [_meal(r) for r in rows]
+
+    def revive_unseen(self, meal_id: int, now: datetime) -> bool:
+        """Make a meal dropped as unseen pending again, as if just created; False otherwise."""
+        cur = self._conn.execute(
+            "UPDATE meals SET status = 'pending', created_at = ?"
+            " WHERE id = ? AND status = 'deleted' AND bot_message_id IS NULL",
+            (_utc(now), meal_id),
+        )
+        return cur.rowcount == 1
+
+    def day_total_kcal(
+        self, telegram_id: int, day: date, tz: ZoneInfo, *, plus_meal: int | None = None
+    ) -> float:
+        """Meals eaten on `day` in the user's time zone that the user saw or kept.
+
+        A pending meal counts once its reply is out; `plus_meal` counts one still being replied.
+        """
         start, end = local_day_bounds(day, tz)
         row = self._conn.execute(
             "SELECT COALESCE(SUM(total_kcal), 0) FROM meals WHERE telegram_id = ?"
-            " AND eaten_at >= ? AND eaten_at < ? AND status != 'deleted'",
-            (telegram_id, _utc(start), _utc(end)),
+            " AND eaten_at >= ? AND eaten_at < ? AND (status = 'confirmed'"
+            " OR (status = 'pending' AND (bot_message_id IS NOT NULL OR id = ?)))",
+            (telegram_id, _utc(start), _utc(end), plus_meal),
         ).fetchone()
         return float(row[0])
 

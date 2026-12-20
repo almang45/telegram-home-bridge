@@ -41,6 +41,7 @@ async def run(
             config, REGISTRY, model, repo, settings.bridge_data_dir, files=telegram
         )
         bridge = Bridge(telegram, router, repo, config)
+        bridge.start_jobs()
         log.info("bridge started", extra={"groups": len(config.groups)})
         try:
             await Poller(telegram, bridge, repo, heartbeat_file()).run(stop)
@@ -86,6 +87,10 @@ def main() -> None:
     )
     try:
         asyncio.run(serve(settings, config))
+    except ConfigError as exc:
+        # Handlers validate their own options while the router is built.
+        log.critical("config invalid", extra={"error": str(exc)})
+        sys.exit(EXIT_CONFIG)
     except InvalidToken:
         log.critical("config invalid", extra={"error": "TELEGRAM_BOT_TOKEN rejected by Telegram"})
         sys.exit(EXIT_CONFIG)

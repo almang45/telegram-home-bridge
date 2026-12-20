@@ -1,6 +1,6 @@
 import sqlite3
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -9,6 +9,7 @@ import pytest
 from bridge.storage.calorie_repo import (
     CalorieRepository,
     DuplicateMealError,
+    Meal,
     MealItem,
     NewMeal,
 )
@@ -84,12 +85,19 @@ def test_same_message_id_in_another_chat_is_a_different_meal(repo: CalorieReposi
     assert repo.meal_by_source(-9, 10) is None
 
 
+def seen(repo: CalorieRepository, new: NewMeal) -> Meal:
+    """A meal whose reply reached the chat."""
+    stored = repo.add_meal(new, NOW)
+    repo.set_bot_message(stored.id, 900 + stored.id)
+    return stored
+
+
 def test_day_total_uses_user_time_zone_at_0030_wib(repo: CalorieRepository) -> None:
     # 00:30 WIB on 21 Dec is still 20 Dec in UTC.
     after_midnight = datetime(2026, 12, 21, 0, 30, tzinfo=WIB)
     before_midnight = datetime(2026, 12, 20, 23, 30, tzinfo=WIB)
-    repo.add_meal(meal(1, after_midnight, 400), NOW)
-    repo.add_meal(meal(2, before_midnight, 300), NOW)
+    seen(repo, meal(1, after_midnight, 400))
+    seen(repo, meal(2, before_midnight, 300))
     assert repo.day_total_kcal(1, date(2026, 12, 21), WIB) == 400
     assert repo.day_total_kcal(1, date(2026, 12, 20), WIB) == 300
     assert repo.day_total_kcal(1, date(2026, 12, 20), ZoneInfo("UTC")) == 700
@@ -108,8 +116,8 @@ def test_status_changes_and_deleted_meals_leave_totals(repo: CalorieRepository) 
 
 def test_totals_are_per_user(repo: CalorieRepository) -> None:
     repo.ensure_user(2, "b", 1800, "Asia/Jakarta")
-    repo.add_meal(meal(1, NOW, 400, user=1), NOW)
-    repo.add_meal(meal(2, NOW, 250, user=2), NOW)
+    seen(repo, meal(1, NOW, 400, user=1))
+    seen(repo, meal(2, NOW, 250, user=2))
     day = NOW.astimezone(WIB).date()
     assert repo.day_total_kcal(1, day, WIB) == 400
     assert repo.day_total_kcal(2, day, WIB) == 250
@@ -126,3 +134,40 @@ def test_meals_between_spans_local_days(repo: CalorieRepository) -> None:
 def test_naive_timestamps_rejected(repo: CalorieRepository) -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         repo.add_meal(meal(1, datetime(2026, 12, 20, 12, 0)), NOW)
+
+
+def test_stale_pending_lists_only_old_pending(repo: CalorieRepository) -> None:
+    old = repo.add_meal(meal(1, NOW), NOW - timedelta(hours=1))
+    done = repo.add_meal(meal(2, NOW), NOW - timedelta(hours=1))
+    repo.set_status(done.id, "deleted", expected="pending")
+    repo.add_meal(meal(3, NOW), NOW)
+    repo.add_meal(meal(4, NOW, chat=-7), NOW - timedelta(hours=1))  # another chat
+    assert [m.id for m in repo.stale_pending(NOW - timedelta(minutes=30), -5)] == [old.id]
+
+
+def test_revive_unseen_only_touches_meals_dropped_unseen(repo: CalorieRepository) -> None:
+    unseen = repo.add_meal(meal(1, NOW), NOW - timedelta(hours=1))
+    cancelled = seen(repo, meal(2, NOW))
+    for m in (unseen, cancelled):
+        repo.set_status(m.id, "deleted", expected="pending")
+    assert repo.revive_unseen(unseen.id, NOW)
+    assert not repo.revive_unseen(cancelled.id, NOW)
+    assert not repo.revive_unseen(unseen.id, NOW)  # already pending
+    assert [m.id for m in repo.stale_pending(NOW - timedelta(minutes=30), -5)] == []
+
+
+def test_day_total_skips_pending_meals_nobody_saw(repo: CalorieRepository) -> None:
+    day = NOW.astimezone(WIB).date()
+    unseen = repo.add_meal(meal(1, NOW, 400), NOW)
+    seen(repo, meal(2, NOW, 300))
+    kept = repo.add_meal(meal(3, NOW, 200), NOW)
+    repo.set_status(kept.id, "confirmed", expected="pending")
+    assert repo.day_total_kcal(1, day, WIB) == 500
+    # The meal being replied to counts in its own reply before its message id is known.
+    assert repo.day_total_kcal(1, day, WIB, plus_meal=unseen.id) == 900
+
+
+def test_user_lookup(repo: CalorieRepository) -> None:
+    assert repo.user(404) is None
+    assert (u := repo.user(1)) is not None
+    assert u.daily_target_kcal == 2000

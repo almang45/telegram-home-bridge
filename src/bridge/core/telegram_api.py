@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from typing import Protocol
 
-from telegram import Bot, ReplyParameters, Update
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters, Update
 from telegram.error import TelegramError
 
 from bridge.core.updates import ALLOWED_UPDATES, Reply
@@ -27,11 +27,15 @@ class FileSource(Protocol):
 class TelegramAPI(FileSource, Protocol):
     async def get_updates(self, offset: int | None, timeout: int) -> Sequence[Update]: ...
 
-    async def send(self, chat_id: int, thread_id: int | None, reply: Reply) -> None: ...
+    async def send(self, chat_id: int, thread_id: int | None, reply: Reply) -> int:
+        """Send a message; returns its message_id."""
+        ...
+
+    async def edit(self, chat_id: int, message_id: int, text: str) -> None: ...
 
     async def leave_chat(self, chat_id: int) -> None: ...
 
-    async def answer_callback(self, callback_id: str) -> None: ...
+    async def answer_callback(self, callback_id: str, text: str | None = None) -> None: ...
 
 
 class PtbTelegram:
@@ -43,21 +47,37 @@ class PtbTelegram:
             offset=offset, timeout=timeout, allowed_updates=list(ALLOWED_UPDATES)
         )
 
-    async def send(self, chat_id: int, thread_id: int | None, reply: Reply) -> None:
+    async def send(self, chat_id: int, thread_id: int | None, reply: Reply) -> int:
         reply_to = (
             ReplyParameters(reply.reply_to_message_id, allow_sending_without_reply=True)
             if reply.reply_to_message_id is not None
             else None
         )
-        await self.bot.send_message(
-            chat_id=chat_id, text=reply.text, message_thread_id=thread_id, reply_parameters=reply_to
+        markup = (
+            InlineKeyboardMarkup(
+                [[InlineKeyboardButton(b.label, callback_data=b.data) for b in reply.buttons]]
+            )
+            if reply.buttons
+            else None
         )
+        sent = await self.bot.send_message(
+            chat_id=chat_id,
+            text=reply.text,
+            message_thread_id=thread_id,
+            reply_parameters=reply_to,
+            reply_markup=markup,
+        )
+        return sent.message_id
+
+    async def edit(self, chat_id: int, message_id: int, text: str) -> None:
+        # No reply_markup: Telegram removes the inline keyboard with the edit.
+        await self.bot.edit_message_text(text=text, chat_id=chat_id, message_id=message_id)
 
     async def leave_chat(self, chat_id: int) -> None:
         await self.bot.leave_chat(chat_id)
 
-    async def answer_callback(self, callback_id: str) -> None:
-        await self.bot.answer_callback_query(callback_id)
+    async def answer_callback(self, callback_id: str, text: str | None = None) -> None:
+        await self.bot.answer_callback_query(callback_id, text=text)
 
     async def download(self, file_id: str, max_bytes: int) -> bytes:
         try:

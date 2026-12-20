@@ -14,8 +14,9 @@ from telegram import Update
 from bridge.core.config import AppConfig, load_config
 from bridge.core.model import Image, ModelError, SchemaMismatchError
 from bridge.core.telegram_api import DownloadError, FileTooLargeError
-from bridge.core.updates import Incoming, Reply
+from bridge.core.updates import Incoming, Outgoing, Reply
 from bridge.handlers.base import HandlerDeps, ScheduledJob
+from bridge.handlers.calorie.handler import CalorieHandler
 from bridge.handlers.echo import EchoHandler
 
 GROUP_A = -1001
@@ -77,9 +78,16 @@ def make_update(
     return Update.de_json({"update_id": update_id, key: message}, None)
 
 
-def callback_update(update_id: int, *, chat_id: int = GROUP_A, user_id: int = ALICE) -> Update:
+def callback_update(
+    update_id: int,
+    *,
+    chat_id: int = GROUP_A,
+    user_id: int = ALICE,
+    data: str = "yes",
+    message_id: int = 1,
+) -> Update:
     message = {
-        "message_id": 1,
+        "message_id": message_id,
         "date": 1_700_000_000,
         "chat": {"id": chat_id, "type": "supergroup"},
     }
@@ -90,7 +98,7 @@ def callback_update(update_id: int, *, chat_id: int = GROUP_A, user_id: int = AL
                 "id": f"cb{update_id}",
                 "from": {"id": user_id, "is_bot": False, "first_name": "u"},
                 "chat_instance": "ci",
-                "data": "yes",
+                "data": data,
                 "message": message,
             },
         },
@@ -108,6 +116,9 @@ class FakeTelegram:
         self.sent: list[tuple[int, int | None, str]] = []
         self.left: list[int] = []
         self.answered: list[str] = []
+        self.notices: list[str | None] = []
+        self.replies: list[Reply] = []
+        self.edits: list[tuple[int, int, str]] = []
         self.files: dict[str, bytes] = {}
         self.downloads: list[str] = []
         self.block = False
@@ -124,14 +135,20 @@ class FakeTelegram:
             await asyncio.sleep(0.005)
         return tuple(self.server)
 
-    async def send(self, chat_id: int, thread_id: int | None, reply: Reply) -> None:
+    async def send(self, chat_id: int, thread_id: int | None, reply: Reply) -> int:
         self.sent.append((chat_id, thread_id, reply.text))
+        self.replies.append(reply)
+        return 1000 + len(self.sent)
+
+    async def edit(self, chat_id: int, message_id: int, text: str) -> None:
+        self.edits.append((chat_id, message_id, text))
 
     async def leave_chat(self, chat_id: int) -> None:
         self.left.append(chat_id)
 
-    async def answer_callback(self, callback_id: str) -> None:
+    async def answer_callback(self, callback_id: str, text: str | None = None) -> None:
         self.answered.append(callback_id)
+        self.notices.append(text)
 
     async def download(self, file_id: str, max_bytes: int) -> bytes:
         self.downloads.append(file_id)
@@ -203,7 +220,7 @@ class ScriptedModel:
 
 
 class ModelHandler(EchoHandler):
-    async def handle_message(self, message: Incoming) -> Sequence[Reply]:
+    async def handle_message(self, message: Incoming) -> Sequence[Outgoing]:
         answer = await self._deps.model.complete(
             Answer, model="m", system="s", prompt=message.text or ""
         )
@@ -213,7 +230,7 @@ class ModelHandler(EchoHandler):
 class CarefulHandler(ModelHandler):
     """Falls back on any model failure, like a real handler degrading gracefully."""
 
-    async def handle_message(self, message: Incoming) -> Sequence[Reply]:
+    async def handle_message(self, message: Incoming) -> Sequence[Outgoing]:
         try:
             return await super().handle_message(message)
         except ModelError:
@@ -221,13 +238,31 @@ class CarefulHandler(ModelHandler):
 
 
 class PhotoCountHandler(EchoHandler):
-    async def handle_message(self, message: Incoming) -> Sequence[Reply]:
+    async def handle_message(self, message: Incoming) -> Sequence[Outgoing]:
         docs = f" documents={len(message.documents)}" if message.documents else ""
         return [Reply(f"photos={len(message.photos)} text={message.text}{docs}")]
 
 
+class OutgoingHandler(EchoHandler):
+    """Returns whatever the test puts in `out`; runs `job` on a schedule when set."""
+
+    def __init__(self, deps: HandlerDeps) -> None:
+        super().__init__(deps)
+        self.out: list[Outgoing] = []
+        self.job: ScheduledJob | None = None
+
+    async def handle_message(self, message: Incoming) -> Sequence[Outgoing]:
+        return self.out
+
+    async def handle_callback(self, callback: Incoming) -> Sequence[Outgoing]:
+        return self.out
+
+    def scheduled_jobs(self) -> Sequence[ScheduledJob]:
+        return () if self.job is None else (self.job,)
+
+
 class BoomHandler(EchoHandler):
-    async def handle_message(self, message: Incoming) -> Sequence[Reply]:
+    async def handle_message(self, message: Incoming) -> Sequence[Outgoing]:
         raise RuntimeError("handler bug")
 
 
@@ -240,7 +275,7 @@ class GateHandler(EchoHandler):
         self.release = asyncio.Event()
         self.delays: dict[str, float] = {}
 
-    async def handle_message(self, message: Incoming) -> Sequence[Reply]:
+    async def handle_message(self, message: Incoming) -> Sequence[Outgoing]:
         self.started.append(message.text)
         delay = self.delays.get(message.text or "")
         if delay is not None:
@@ -259,6 +294,8 @@ REGISTRY = {
     "careful": CarefulHandler,
     "boom": BoomHandler,
     "count": PhotoCountHandler,
+    "calorie": CalorieHandler,
+    "out": OutgoingHandler,
     "gate": GateHandler,
 }
 

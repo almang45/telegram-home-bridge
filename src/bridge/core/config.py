@@ -70,6 +70,8 @@ class CalorieSettings(BaseModel):
     photo_max_side_px: int = Field(default=1568, ge=200, le=8000)
     # Estimates the model is less sure of get a clarifying question instead of a log entry.
     min_confidence: float = Field(default=0.5, ge=0, le=1)
+    # Pending meals nobody pressed a button on are confirmed after this many minutes.
+    auto_confirm_after_min: int = Field(default=30, ge=1, le=1440)
 
 
 class Group(BaseModel):
