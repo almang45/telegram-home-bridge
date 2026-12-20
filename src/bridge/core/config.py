@@ -68,6 +68,8 @@ class CalorieSettings(BaseModel):
     daily_target_kcal: int = Field(default=2000, ge=500, le=10000)
     # Long side of photos sent to the model; image input tokens grow with the pixel count.
     photo_max_side_px: int = Field(default=1568, ge=200, le=8000)
+    # Estimates the model is less sure of get a clarifying question instead of a log entry.
+    min_confidence: float = Field(default=0.5, ge=0, le=1)
 
 
 class Group(BaseModel):

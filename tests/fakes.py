@@ -3,15 +3,16 @@
 import asyncio
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from telegram import Update
 
 from bridge.core.config import AppConfig, load_config
-from bridge.core.model import Image, ModelError
+from bridge.core.model import Image, ModelError, SchemaMismatchError
 from bridge.core.telegram_api import DownloadError, FileTooLargeError
 from bridge.core.updates import Incoming, Reply
 from bridge.handlers.base import HandlerDeps, ScheduledJob
@@ -164,6 +165,41 @@ class FakeModelClient:
     ) -> T:
         self.calls.append(prompt)
         return schema.model_validate({"text": f"model:{prompt}"})
+
+
+@dataclass(frozen=True)
+class ModelCall:
+    schema: type[BaseModel]
+    model: str
+    system: str
+    prompt: str
+    images: tuple[Image, ...]
+
+
+class ScriptedModel:
+    """Answers each call with the next scripted payload, validated like the real client."""
+
+    def __init__(self, *responses: dict[str, Any] | ModelError) -> None:
+        self.responses = list(responses)
+        self.calls: list[ModelCall] = []
+
+    async def complete[T: BaseModel](
+        self,
+        schema: type[T],
+        *,
+        model: str,
+        system: str,
+        prompt: str,
+        images: Sequence[Image] = (),
+    ) -> T:
+        self.calls.append(ModelCall(schema, model, system, prompt, tuple(images)))
+        response = self.responses.pop(0)
+        if isinstance(response, ModelError):
+            raise response
+        try:
+            return schema.model_validate(response)
+        except ValidationError:
+            raise SchemaMismatchError(schema.__name__) from None
 
 
 class ModelHandler(EchoHandler):
