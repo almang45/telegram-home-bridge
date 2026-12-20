@@ -1,10 +1,11 @@
 import json
 from typing import Any
 
+import pytest
 from telegram import Bot
 from telegram.request import BaseRequest, RequestData
 
-from bridge.core.telegram_api import PtbTelegram
+from bridge.core.telegram_api import DownloadError, FileTooLargeError, PtbTelegram
 from bridge.core.updates import Reply
 
 TOKEN = "123456:fake-token-for-adapter-tests"
@@ -13,8 +14,10 @@ TOKEN = "123456:fake-token-for-adapter-tests"
 class RecordingRequest(BaseRequest):
     """Answers Bot API calls locally and records the method and parameters."""
 
-    def __init__(self) -> None:
+    def __init__(self, file_size: int = 3, file_body: bytes = b"img") -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.file_size = file_size
+        self.file_body = file_body
 
     @property
     def read_timeout(self) -> float | None:
@@ -37,12 +40,21 @@ class RecordingRequest(BaseRequest):
         pool_timeout: Any = None,
     ) -> tuple[int, bytes]:
         name = url.rsplit("/", 1)[-1]
+        if "/file/bot" in url:
+            self.calls.append(("download", {}))
+            return 200, self.file_body
         params = request_data.parameters if request_data else {}
         self.calls.append((name, params))
         results: dict[str, Any] = {
             "getMe": {"id": 1, "is_bot": True, "first_name": "b", "username": "b"},
             "getUpdates": [],
             "sendMessage": {"message_id": 5, "date": 0, "chat": {"id": -1, "type": "group"}},
+            "getFile": {
+                "file_id": "f",
+                "file_unique_id": "u",
+                "file_size": self.file_size,
+                "file_path": "photos/f.jpg",
+            },
         }
         return 200, json.dumps({"ok": True, "result": results.get(name, True)}).encode()
 
@@ -66,3 +78,42 @@ async def test_adapter_calls_bot_api() -> None:
     assert "reply_parameters" not in sends[1]
     assert calls["leaveChat"]["chat_id"] == -1
     assert calls["answerCallbackQuery"]["callback_query_id"] == "cb"
+
+
+async def test_download_reads_into_memory() -> None:
+    request = RecordingRequest()
+    bot = Bot(TOKEN, request=request, get_updates_request=request)
+    async with bot:
+        assert await PtbTelegram(bot).download("f", max_bytes=10) == b"img"
+
+
+async def test_download_refuses_oversized_file_before_fetching() -> None:
+    request = RecordingRequest(file_size=11)
+    bot = Bot(TOKEN, request=request, get_updates_request=request)
+    async with bot:
+        with pytest.raises(FileTooLargeError):
+            await PtbTelegram(bot).download("f", max_bytes=10)
+    assert "download" not in dict(request.calls)
+
+
+async def test_download_checks_actual_size() -> None:
+    # getFile may omit or understate file_size; the body is checked as well.
+    request = RecordingRequest(file_size=1, file_body=b"x" * 11)
+    bot = Bot(TOKEN, request=request, get_updates_request=request)
+    async with bot:
+        with pytest.raises(FileTooLargeError):
+            await PtbTelegram(bot).download("f", max_bytes=10)
+
+
+async def test_download_wraps_telegram_errors() -> None:
+    class Failing(RecordingRequest):
+        async def do_request(self, url: str, method: str, *args: Any, **kw: Any) -> Any:
+            if url.endswith("getFile"):
+                return 400, b'{"ok": false, "error_code": 400, "description": "file is too big"}'
+            return await super().do_request(url, method, *args, **kw)
+
+    request = Failing()
+    bot = Bot(TOKEN, request=request, get_updates_request=request)
+    async with bot:
+        with pytest.raises(DownloadError):
+            await PtbTelegram(bot).download("f", max_bytes=10)

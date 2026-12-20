@@ -5,7 +5,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from telegram import Update
@@ -26,6 +26,48 @@ TIMEOUT_TEXT = "Sorry, that took too long and was cancelled. Please try again."
 RATE_TEXT = "You're sending messages faster than I can handle. I'll ignore new ones for a bit."
 DAILY_TEXT = "This group reached today's limit for AI requests. I'll be back tomorrow."
 _GROUP_CHATS = frozenset({"group", "supergroup"})
+# Telegram sends album parts as separate updates within milliseconds of each other, sometimes
+# split across two getUpdates responses; an album closes this long after its last part.
+ALBUM_WINDOW_S = 1.5
+ALBUM_MAX_PARTS = 10  # the Bot API's media group limit
+
+AlbumKey = tuple[int, int | None, str]
+
+
+class _Album:
+    """Parts of one media group, handled as a single message once no part arrived for a while."""
+
+    def __init__(self, first: Incoming, on_close: Callable[["_Album"], None]) -> None:
+        self.parts = [first]
+        self.closed = asyncio.Event()
+        self._on_close = on_close
+        self._timer = asyncio.get_running_loop().call_later(ALBUM_WINDOW_S, self._close)
+
+    def add(self, part: Incoming) -> bool:
+        """Join the album; False once it closed, so the part becomes a message of its own."""
+        if self.closed.is_set():
+            return False
+        self.parts.append(part)
+        self._timer.cancel()
+        if len(self.parts) >= ALBUM_MAX_PARTS:
+            self._close()
+        else:
+            self._timer = asyncio.get_running_loop().call_later(ALBUM_WINDOW_S, self._close)
+        return True
+
+    def _close(self) -> None:
+        if not self.closed.is_set():
+            self.closed.set()
+            self._on_close(self)
+
+    def merged(self) -> Incoming:
+        # The caption usually sits on one part only; the first non-empty one wins.
+        first = self.parts[0]
+        return replace(
+            first,
+            text=next((p.text for p in self.parts if p.text), None),
+            photos=tuple(photo for p in self.parts for photo in p.photos),
+        )
 
 
 @dataclass(frozen=True)
@@ -33,6 +75,7 @@ class _Job:
     incoming: Incoming
     route: Route
     correlation_id: str
+    album: _Album | None = None
 
 
 class Bridge:
@@ -58,6 +101,7 @@ class Bridge:
         self._migrated = repo.migrated_chats()
         self._queues: dict[tuple[int, int | None], asyncio.Queue[_Job]] = {}
         self._workers: dict[tuple[int, int | None], asyncio.Task[None]] = {}
+        self._albums: dict[AlbumKey, _Album] = {}
         self._draining = False
 
     async def receive(self, updates: Sequence[Update], next_offset: int) -> None:
@@ -112,15 +156,25 @@ class Bridge:
             self._complete(incoming.update_id)
             await self._stop_spinner(incoming)
             return
+        album_key = _album_key(incoming)
+        open_album = self._albums.get(album_key) if album_key else None
+        if open_album is not None and open_album.add(incoming):
+            # Already queued with its first part; at most once still holds since every part's
+            # update is completed together when the album is handled.
+            log.info("update.album_part", extra={"parts": len(open_album.parts)})
+            return
         # Backlog was sent at a normal pace and queued up while we were down: never drop it.
         if not backlog and not await self._within_rate(incoming, incoming.user_id):
             return
         queue = self._queue_for(incoming.queue_key)
         if queue.full():
             log.info("update.backpressure", extra={"queue_size": queue.maxsize})
+        album = None
+        if album_key is not None:
+            album = self._albums[album_key] = _Album(incoming, self._forget_album(album_key))
         # Waits for room: the poller stops fetching and Telegram holds later updates.
         # shortcut: a full queue also holds back other chats; per-chat intake if that bites.
-        await queue.put(_Job(incoming, route, correlation_id))
+        await queue.put(_Job(incoming, route, correlation_id, album))
         log.info("update.queued", extra={"handler": route.group.handler, "backlog": backlog})
 
     async def _within_rate(self, incoming: Incoming, user_id: int) -> bool:
@@ -167,6 +221,13 @@ class Bridge:
             extra={**ids, "action": "set chat_id to new_chat_id in groups.yaml and restart"},
         )
 
+    def _forget_album(self, key: AlbumKey) -> Callable[[_Album], None]:
+        def forget(album: _Album) -> None:
+            if self._albums.get(key) is album:
+                del self._albums[key]
+
+        return forget
+
     def _queue_for(self, key: tuple[int, int | None]) -> asyncio.Queue[_Job]:
         queue = self._queues.get(key)
         if queue is None:
@@ -198,7 +259,11 @@ class Bridge:
                 queue.task_done()
 
     async def _process(self, job: _Job) -> None:
-        inc, route = job.incoming, job.route
+        inc, route, parts = job.incoming, job.route, [job.incoming]
+        if job.album is not None:
+            # Queued in order with its first part; waits here so later parts can still join.
+            await job.album.closed.wait()
+            inc, parts = job.album.merged(), job.album.parts
         started = time.monotonic()
         try:
             async with asyncio.timeout(self._config.limits.message_timeout_s):
@@ -218,7 +283,8 @@ class Bridge:
             log.exception("handler.failed")
             replies = [Reply(FAILED_TEXT, inc.message_id)]
         # Completed before sending: a crash now loses a reply instead of sending it twice.
-        self._complete(inc.update_id)
+        for part in parts:
+            self._complete(part.update_id)
         log.info(
             "handler.done",
             extra={
@@ -279,6 +345,12 @@ class Bridge:
         await asyncio.gather(*self._workers.values(), return_exceptions=True)
         log.info("bridge.drained", extra={"complete": drained})
         return drained
+
+
+def _album_key(incoming: Incoming) -> AlbumKey | None:
+    if incoming.media_group_id is None:
+        return None
+    return (incoming.chat_id, incoming.thread_id, incoming.media_group_id)
 
 
 def _migration(update: Update) -> tuple[int, int] | None:

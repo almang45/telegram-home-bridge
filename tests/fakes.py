@@ -12,6 +12,7 @@ from telegram import Update
 
 from bridge.core.config import AppConfig, load_config
 from bridge.core.model import Image, ModelError
+from bridge.core.telegram_api import DownloadError, FileTooLargeError
 from bridge.core.updates import Incoming, Reply
 from bridge.handlers.base import HandlerDeps, ScheduledJob
 from bridge.handlers.echo import EchoHandler
@@ -31,6 +32,9 @@ def make_update(
     chat_type: str = "supergroup",
     thread_id: int | None = None,
     photo: bool = False,
+    caption: str | None = None,
+    media_group_id: str | None = None,
+    document: dict[str, Any] | None = None,
     edited: bool = False,
     new_member: int | None = None,
     date: int | None = None,
@@ -49,9 +53,22 @@ def make_update(
         message.update(message_thread_id=thread_id, is_topic_message=True)
     if photo:
         message["photo"] = [
-            {"file_id": f"small{update_id}", "file_unique_id": "s", "width": 1, "height": 1},
-            {"file_id": f"big{update_id}", "file_unique_id": "b", "width": 9, "height": 9},
+            {"file_id": f"small{update_id}", "file_unique_id": "s", "width": 90, "height": 60},
+            {"file_id": f"mid{update_id}", "file_unique_id": "m", "width": 800, "height": 600},
+            {
+                "file_id": f"big{update_id}",
+                "file_unique_id": "b",
+                "width": 2560,
+                "height": 1920,
+                "file_size": 900_000,
+            },
         ]
+    if caption is not None:
+        message["caption"] = caption
+    if media_group_id is not None:
+        message["media_group_id"] = media_group_id
+    if document is not None:
+        message["document"] = {"file_unique_id": "d", **document}
     if new_member is not None:
         message["new_chat_members"] = [{"id": new_member, "is_bot": True, "first_name": "bot"}]
     message.update(service or {})
@@ -90,6 +107,8 @@ class FakeTelegram:
         self.sent: list[tuple[int, int | None, str]] = []
         self.left: list[int] = []
         self.answered: list[str] = []
+        self.files: dict[str, bytes] = {}
+        self.downloads: list[str] = []
         self.block = False
 
     async def get_updates(self, offset: int | None, timeout: int) -> Sequence[Update]:
@@ -112,6 +131,15 @@ class FakeTelegram:
 
     async def answer_callback(self, callback_id: str) -> None:
         self.answered.append(callback_id)
+
+    async def download(self, file_id: str, max_bytes: int) -> bytes:
+        self.downloads.append(file_id)
+        data = self.files.get(file_id)
+        if data is None:
+            raise DownloadError("BadRequest")
+        if len(data) > max_bytes:
+            raise FileTooLargeError(len(data), max_bytes)
+        return data
 
     def texts(self, chat_id: int | None = None) -> list[str]:
         return [t for c, _, t in self.sent if chat_id is None or c == chat_id]
@@ -156,6 +184,11 @@ class CarefulHandler(ModelHandler):
             return [Reply("fallback")]
 
 
+class PhotoCountHandler(EchoHandler):
+    async def handle_message(self, message: Incoming) -> Sequence[Reply]:
+        return [Reply(f"photos={len(message.photos)} text={message.text}")]
+
+
 class BoomHandler(EchoHandler):
     async def handle_message(self, message: Incoming) -> Sequence[Reply]:
         raise RuntimeError("handler bug")
@@ -188,6 +221,7 @@ REGISTRY = {
     "model": ModelHandler,
     "careful": CarefulHandler,
     "boom": BoomHandler,
+    "count": PhotoCountHandler,
     "gate": GateHandler,
 }
 

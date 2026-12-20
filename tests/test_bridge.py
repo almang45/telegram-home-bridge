@@ -63,8 +63,8 @@ def build(
         limits = config.limits.model_copy(update={"message_timeout_s": timeout_s})
         config = config.model_copy(update={"limits": limits})
     model = FakeModelClient()
-    router = Router.build(config, TEST_REGISTRY, model, repo, tmp_path)
     tg = FakeTelegram()
+    router = Router.build(config, TEST_REGISTRY, model, repo, tmp_path, files=tg)
     clock = Clock()
     return Env(Bridge(tg, router, repo, config, clock), tg, model, router, clock)
 
@@ -520,3 +520,79 @@ async def test_worker_survives_storage_error(
     assert env.tg.texts() == ["ok"]
     assert any(r.getMessage() == "worker.job_failed" for r in caplog.records)
     assert [uid for uid, _ in core_repo.pending()] == [1]
+
+
+# --- media groups (#16) ---
+
+
+def album_part(update_id: int, caption: str | None = None, group_id: str = "g1") -> Update:
+    return make_update(update_id, text=None, photo=True, caption=caption, media_group_id=group_id)
+
+
+@pytest.fixture
+def short_album_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bridge_mod, "ALBUM_WINDOW_S", 0.05)
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_parts_become_one_message(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count")])
+    # Split across two getUpdates batches, caption on a later part.
+    await env.bridge.receive([album_part(1), album_part(2, caption="2 potong")], 3)
+    await env.bridge.receive([album_part(3)], 4)
+    await asyncio.wait_for(env.bridge.join(), timeout=2)
+    assert env.tg.texts() == ["photos=3 text=2 potong"]
+    assert all(core_repo.is_processed(i) for i in (1, 2, 3))
+    assert core_repo.pending() == []
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_keeps_its_place_in_the_chat_queue(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count")])
+    await env.feed(album_part(1), make_update(2, text="after"), album_part(3))
+    assert env.tg.texts() == ["photos=2 text=None", "photos=0 text=after"]
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_part_after_the_window_is_its_own_message(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count")])
+    await env.feed(album_part(1), album_part(2))
+    await env.feed(album_part(3))
+    assert env.tg.texts() == ["photos=2 text=None", "photos=1 text=None"]
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_album_closes_at_ten_parts(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count")])
+    await env.feed(*(album_part(i) for i in range(1, 12)))
+    assert env.tg.texts() == ["photos=10 text=None", "photos=1 text=None"]
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_albums_in_different_chats_stay_apart(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count"), group("b", GROUP_B, "count")])
+    other = make_update(2, chat_id=GROUP_B, text=None, photo=True, media_group_id="g1")
+    await env.feed(album_part(1), other, album_part(3))
+    assert env.tg.texts(GROUP_A) == ["photos=2 text=None"]
+    assert env.tg.texts(GROUP_B) == ["photos=1 text=None"]
+
+
+@pytest.mark.usefixtures("short_album_window")
+async def test_unfinished_album_replays_as_one_message(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    core_repo.stash(
+        [(i, json.dumps(album_part(i, caption="c" if i == 1 else None).to_dict())) for i in (1, 2)],
+        3,
+    )
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "count")])
+    assert await env.bridge.replay_pending() == 2
+    await asyncio.wait_for(env.bridge.join(), timeout=2)
+    assert env.tg.texts() == ["photos=2 text=c"]
+    assert core_repo.pending() == []

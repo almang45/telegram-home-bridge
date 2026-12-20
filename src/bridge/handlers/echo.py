@@ -11,7 +11,7 @@ class EchoHandler:
         self._deps = deps
 
     async def handle_message(self, message: Incoming) -> Sequence[Reply]:
-        if message.photo_file_id is not None:
+        if message.photos:
             return [Reply("photo received", message.message_id)]
         if not message.text:
             return []

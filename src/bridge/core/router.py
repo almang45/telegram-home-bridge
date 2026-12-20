@@ -7,6 +7,7 @@ from pathlib import Path
 from bridge.core.config import AppConfig, Group
 from bridge.core.limits import LimitedModelClient
 from bridge.core.model import ModelClient
+from bridge.core.telegram_api import FileSource
 from bridge.handlers.base import Handler, HandlerDeps, HandlerFactory
 from bridge.storage.core_repo import CoreRepository
 
@@ -24,18 +25,20 @@ class Router:
         self._routes = dict(routes)
 
     @classmethod
-    def build(
+    def build(  # noqa: PLR0913 - wiring point: one argument per dependency handlers receive
         cls,
         config: AppConfig,
         registry: Mapping[str, HandlerFactory],
         model: ModelClient,
         repo: CoreRepository,
         data_dir: Path,
+        *,
+        files: FileSource,
     ) -> "Router":
         routes: dict[RouteKey, Route] = {}
         for group in config.groups:
             limited = LimitedModelClient(model, group, config.limits.daily_model_calls, repo)
-            handler = registry[group.handler](HandlerDeps(group, config, limited, data_dir))
+            handler = registry[group.handler](HandlerDeps(group, config, limited, data_dir, files))
             routes[(group.chat_id, group.thread_id)] = Route(group, handler)
         return cls(routes)
 
