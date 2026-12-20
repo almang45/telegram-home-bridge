@@ -188,6 +188,34 @@ def test_latest_meal_is_the_users_newest_not_deleted_in_the_chat(repo: CalorieRe
     assert repo.latest_meal(3, -5) is None
 
 
+def test_meal_by_bot_message_is_per_chat(repo: CalorieRepository) -> None:
+    stored = repo.add_meal(meal(1, NOW), NOW)
+    repo.set_bot_message(stored.id, 77)
+    assert repo.meal_by_bot_message(-5, 77) == repo.meal(stored.id)
+    assert repo.meal_by_bot_message(-7, 77) is None
+
+
+def test_presets_are_unique_per_user_and_name(repo: CalorieRepository) -> None:
+    repo.ensure_user(2, "b", 1800, "Asia/Jakarta")
+    first = repo.add_meal(meal(1, NOW, 400), NOW)
+    second = repo.add_meal(meal(2, NOW, 600), NOW)
+    assert repo.save_preset(1, "pagi", first, NOW) is False
+    assert repo.save_preset(1, "pagi", second, NOW) is True  # overwritten, not duplicated
+    assert repo.save_preset(2, "pagi", first, NOW) is False
+    assert [(p.name, p.total_kcal) for p in repo.presets(1)] == [("pagi", 600)]
+    assert (p := repo.preset(2, "pagi")) is not None
+    assert (p.total_kcal, p.items) == (400, first.items)
+    with pytest.raises(sqlite3.IntegrityError):
+        repo._conn.execute(
+            "INSERT INTO presets (telegram_id, name, items, total_kcal, protein_g, carbs_g,"
+            " fat_g, confidence, created_at) VALUES (1, 'pagi', '[]', 0, 0, 0, 0, 0, 'x')"
+        )
+    assert repo.delete_preset(1, "pagi")
+    assert not repo.delete_preset(1, "pagi")
+    assert repo.presets(1) == []
+    assert repo.preset(2, "pagi") is not None
+
+
 def test_target_is_stored_per_user(repo: CalorieRepository) -> None:
     repo.ensure_user(2, "b", 1800, "Asia/Jakarta")
     repo.set_target(1, 1600)
@@ -232,5 +260,9 @@ def test_v020_database_upgrades_with_its_rows(tmp_path: Path) -> None:
     old = repo.meal_by_source(-5, 10)
     assert old is not None
     assert (old.status, old.total_kcal, old.items[0].name) == ("confirmed", 300, "soto")
+    assert repo.meal_by_bot_message(-5, 900) == old
     assert repo.day_total_kcal(1, date(2026, 12, 20), WIB) == 300
+    # New tables work on the upgraded file, and old meals can feed them.
+    assert repo.save_preset(1, "soto", old, NOW) is False
+    assert [p.name for p in repo.presets(1)] == ["soto"]
     repo.close()

@@ -125,7 +125,7 @@ _LINE_PATTERNS = [
     re.compile(r"^- [^\n]{1,120}$"),
     re.compile(rf"^Hari ini: {_NUM} / {_NUM} kkal \((sisa|lebih) {_NUM} kkal\)$"),
 ]
-_HEADERS = {render.SAVED_HEADER, render.AUTO_SAVED_HEADER} | {
+_HEADERS = {render.SAVED_HEADER, render.AUTO_SAVED_HEADER, render.preset_header("pagi")} | {
     render.pending_header(m) for m in (30,)
 }
 _FIXED = {
@@ -142,6 +142,11 @@ _FIXED = {
     *render.PHOTO_TEXT.values(),
     *render.CLARIFY_TEXT.values(),
     render.UNDO_NOTHING_TEXT,
+    render.PRESET_NAME_TEXT,
+    render.SAVE_NEEDS_REPLY_TEXT,
+    render.SAVE_NOT_OWN_TEXT,
+    render.PRESETS_EMPTY_TEXT,
+    render.preset_missing_text("pagi"),
     render.target_usage_text(2000),
 }
 
@@ -219,7 +224,8 @@ def _text_arg(call: ast.Call) -> ast.expr | None:
     return next((k.value for k in call.keywords if k.arg == "text"), None)
 
 
-# Templates fed only config numbers and stored (already flattened) meals.
+# Templates fed only config numbers, stored (already flattened) meals and presets, or preset
+# names the handler validated against a strict pattern.
 _TEMPLATES = frozenset(
     {
         "pending_header",
@@ -228,6 +234,10 @@ _TEMPLATES = frozenset(
         "target_usage_text",
         "target_set_text",
         "undo_text",
+        "preset_saved_text",
+        "preset_missing_text",
+        "preset_deleted_text",
+        "presets_text",
     }
 )
 
@@ -392,7 +402,11 @@ _COMMAND_LINES = [
     re.compile(rf"^Rata-rata: {_NUM} kkal/hari \(\d hari tercatat\) · target {_NUM} kkal$"),
     re.compile(rf"^↩️ Dihapus: [^\n]{{1,200}} — {_NUM} kkal$"),
     re.compile(rf"^Hari ini: {_NUM} / {_NUM} kkal \((sisa|lebih) {_NUM} kkal\)$"),
+    re.compile(rf"^⭐ Preset [a-z0-9_-]{{1,32}} (disimpan|diperbarui): \d+ item, {_NUM} kkal\."),
     re.compile(rf"^🎯 Target harian sekarang {_NUM} kkal\.$"),
+    re.compile(r"^⭐ Presetmu$"),
+    re.compile(rf"^• [a-z0-9_-]{{1,32}} — {_NUM} kkal$"),
+    re.compile(r"^Catat dengan /eat <nama>, hapus dengan /delpreset <nama>\.$"),
 ]
 
 
@@ -408,13 +422,18 @@ async def test_command_output_is_rendered_by_code(tmp_path: Path) -> None:
         for reply in await handler.handle_message(incoming(n, text=rng.choice(HOSTILE))):
             if isinstance(reply, Reply) and reply.on_sent is not None:
                 reply.on_sent(20_000 + n)
-    bodies = ["/today", "/week", "/target 1800", "/undo"]
+    bodies = ["/today", "/week", "/presets", "/target 1800", "/undo", "/eat pagi"]
     outputs: list[Outgoing] = []
     for n, body in enumerate(bodies, start=100):
         outputs += await handler.handle_message(incoming(n, text=body))
+    outputs += await handler.handle_message(incoming(200, text="/save pagi", reply_to=20_019))
+    outputs += await handler.handle_message(incoming(201, text="/presets"))
+    outputs += await handler.handle_message(incoming(202, text="/eat pagi"))
     assert len(model.calls) == 20
+    assert handler._repo.presets(ALICE)  # the /save path ran on a hostile meal
     for o in outputs:
-        if o.text in _FIXED:
+        if o.text in _FIXED or o.text.startswith(render.preset_header("pagi")):
+            assert_rendered_by_code(o.text)
             continue
         for line in o.text.split("\n"):
             assert line.isprintable(), line

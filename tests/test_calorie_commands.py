@@ -1,4 +1,4 @@
-"""#22: commands answered from the database without a model call."""
+"""#22 and #24: commands and presets, answered from the database without a model call."""
 
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -73,6 +73,10 @@ async def command(env: Env, update_id: int, body: str, **kw: Any) -> Reply:
         "/target 1800",
         "/target",
         "/undo",
+        "/presets",
+        "/eat pagi",
+        "/save pagi",
+        "/delpreset pagi",
         "/TODAY@family_bot",
     ],
 )
@@ -206,8 +210,130 @@ async def test_undo_with_nothing_logged(env: Env) -> None:
 
 def test_commands_are_listed_for_the_menu(env: Env) -> None:
     names = [c.name for c in env.handler.commands()]
-    assert names == ["today", "week", "target", "undo"]
+    assert names == ["today", "week", "target", "undo", "save", "eat", "presets", "delpreset"]
     for c in env.handler.commands():
         assert c.name.isascii()
         assert c.name.islower()
         assert 3 <= len(c.description) <= 256
+
+
+# --- #24 ---
+
+
+async def save(env: Env, update_id: int, name: str, reply_to: int, **kw: Any) -> Reply:
+    return await command(env, update_id, f"/save {name}", reply_to=reply_to, **kw)
+
+
+async def test_eat_logs_an_identical_meal_every_time_without_a_model_call(env: Env) -> None:
+    bot_message = await log_meal(env, 1)
+    saved = await save(env, 2, "sarapan-biasa", bot_message)
+    assert saved.text == (
+        "⭐ Preset sarapan-biasa disimpan: 1 item, 100 kkal. Catat lagi dengan /eat sarapan-biasa"
+    )
+    calls = len(env.model.calls)
+    meals = []
+    for update_id in (3, 4, 5):
+        reply = await command(env, update_id, "/eat sarapan-biasa")
+        assert reply.text.startswith(render.preset_header("sarapan-biasa") + "\n• nasi goreng")
+        assert reply.buttons == ()
+        assert reply.on_sent is not None
+        reply.on_sent(7000 + update_id)
+        meal = env.repo.meal_by_source(GROUP_A, update_id * 10)
+        assert meal is not None
+        meals.append(meal)
+    assert len(env.model.calls) == calls
+    first = meals[0]
+    for meal in meals:
+        assert meal.status == "confirmed"
+        assert (
+            meal.items,
+            meal.assumptions,
+            meal.total_kcal,
+            meal.protein_g,
+            meal.carbs_g,
+            meal.fat_g,
+        ) == (
+            first.items,
+            first.assumptions,
+            first.total_kcal,
+            first.protein_g,
+            first.carbs_g,
+            first.fat_g,
+        )
+    assert [m.bot_message_id for m in meals] == [7003, 7004, 7005]
+    today = await command(env, 6, "/today")
+    assert "Total: 400 kkal" in today.text  # the original meal and three presets
+
+
+async def test_replayed_eat_logs_once(env: Env) -> None:
+    await save(env, 2, "pagi", await log_meal(env, 1))
+    first = await command(env, 3, "/eat pagi")
+    again = await command(env, 3, "/eat pagi")
+    assert again.text == first.text
+    assert len(env.repo.counted_meals(ALICE, NOON_WIB.date(), NOON_WIB.date(), WIB)) == 2
+
+
+async def test_save_also_accepts_a_reply_to_the_users_own_message(env: Env) -> None:
+    await log_meal(env, 1)
+    await save(env, 2, "pagi", 10)  # message id of the user's own meal message
+    assert [p.name for p in env.repo.presets(ALICE)] == ["pagi"]
+
+
+async def test_save_needs_a_reply_to_a_meal(env: Env) -> None:
+    await log_meal(env, 1)
+    assert (await command(env, 2, "/save pagi")).text == render.SAVE_NEEDS_REPLY_TEXT
+    assert (await save(env, 3, "pagi", 424242)).text == render.SAVE_NEEDS_REPLY_TEXT
+    assert env.repo.presets(ALICE) == []
+
+
+async def test_save_refuses_someone_elses_meal(env: Env) -> None:
+    bob_message = await log_meal(env, 1, user_id=BOB)
+    assert (await save(env, 2, "pagi", bob_message)).text == render.SAVE_NOT_OWN_TEXT
+    assert env.repo.presets(ALICE) == []
+
+
+async def test_save_refuses_a_deleted_meal(env: Env) -> None:
+    bot_message = await log_meal(env, 1)
+    await command(env, 2, "/undo")
+    assert (await save(env, 3, "pagi", bot_message)).text == render.SAVE_NEEDS_REPLY_TEXT
+
+
+async def test_save_again_overwrites_the_preset(env: Env) -> None:
+    await save(env, 2, "pagi", await log_meal(env, 1))
+    second = await save(env, 4, "Pagi", await log_meal(env, 3))
+    assert second.text.startswith("⭐ Preset pagi diperbarui: 1 item, 200 kkal.")
+    [preset] = env.repo.presets(ALICE)
+    assert preset.total_kcal == 200
+
+
+@pytest.mark.parametrize(
+    "name", ["", "-pagi", "pagi pagi", "nasi/goreng", "x" * 33, "pági", "a\nb", "<b>"]
+)
+@pytest.mark.parametrize("verb", ["save", "eat", "delpreset"])
+async def test_preset_names_are_validated(env: Env, verb: str, name: str) -> None:
+    bot_message = await log_meal(env, 1)
+    reply = await command(env, 2, f"/{verb} {name}", reply_to=bot_message)
+    assert reply.text == render.PRESET_NAME_TEXT
+    assert env.repo.presets(ALICE) == []
+
+
+async def test_presets_lists_and_delpreset_removes(env: Env) -> None:
+    assert (await command(env, 1, "/presets")).text == render.PRESETS_EMPTY_TEXT
+    await save(env, 3, "siang", await log_meal(env, 2))
+    await save(env, 5, "pagi", await log_meal(env, 4))
+    listing = await command(env, 6, "/presets")
+    assert listing.text.splitlines() == [
+        "⭐ Presetmu",
+        "• pagi — 200 kkal",
+        "• siang — 100 kkal",
+        "Catat dengan /eat <nama>, hapus dengan /delpreset <nama>.",
+    ]
+    # Presets belong to their user.
+    assert (await command(env, 7, "/presets", user_id=BOB)).text == render.PRESETS_EMPTY_TEXT
+    assert (await command(env, 8, "/eat pagi", user_id=BOB)).text == render.preset_missing_text(
+        "pagi"
+    )
+    assert (await command(env, 9, "/delpreset pagi")).text == render.preset_deleted_text("pagi")
+    assert (await command(env, 10, "/delpreset pagi")).text == render.preset_missing_text("pagi")
+    assert (await command(env, 11, "/eat pagi")).text == render.preset_missing_text("pagi")
+    assert [p.name for p in env.repo.presets(ALICE)] == ["siang"]

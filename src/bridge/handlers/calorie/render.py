@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from bridge.core.updates import Button, Command
 from bridge.handlers.calorie.estimate import ClarifyTopic
 from bridge.handlers.calorie.photos import RejectReason
-from bridge.storage.calorie_repo import Meal
+from bridge.storage.calorie_repo import Meal, Preset
 
 MAX_ITEMS_SHOWN = 12
 # Item names per meal on one /today line.
@@ -15,6 +15,7 @@ MAX_NAMES_PER_LINE = 3
 # A daily target outside this is a typo, not a plan (config allows a wider starting range).
 TARGET_MIN_KCAL = 1000
 TARGET_MAX_KCAL = 5000
+PRESET_NAME_MAX = 32
 _WEEKDAYS = ("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")
 
 COMMANDS = (
@@ -22,6 +23,10 @@ COMMANDS = (
     Command("week", "Total kalori 7 hari terakhir"),
     Command("target", "Ubah target harian, misalnya /target 1800"),
     Command("undo", "Hapus catatan terakhirmu"),
+    Command("save", "Balas catatan: simpan sebagai preset, /save nama"),
+    Command("eat", "Catat preset, misalnya /eat sarapan-biasa"),
+    Command("presets", "Daftar presetmu"),
+    Command("delpreset", "Hapus preset, /delpreset nama"),
 )
 
 OUT_OF_SCOPE_TEXT = (
@@ -70,6 +75,17 @@ AUTO_SAVED_HEADER = "✅ Tersimpan otomatis"
 
 
 UNDO_NOTHING_TEXT = "Tidak ada catatan yang bisa dihapus."
+PRESET_NAME_TEXT = (
+    f"Nama preset 1-{PRESET_NAME_MAX} karakter: huruf kecil, angka, - atau _, "
+    "misalnya sarapan-biasa."
+)
+SAVE_NEEDS_REPLY_TEXT = (
+    "Balas (reply) pesan catatan makanmu dengan /save <nama> untuk menyimpannya sebagai preset."
+)
+SAVE_NOT_OWN_TEXT = "Hanya catatanmu sendiri yang bisa disimpan sebagai preset."
+PRESETS_EMPTY_TEXT = (
+    "Belum ada preset. Balas pesan catatan makanmu dengan /save <nama> untuk membuatnya."
+)
 
 
 def pending_header(auto_confirm_min: int) -> str:
@@ -210,3 +226,35 @@ def undo_text(meal: Meal, *, day_total_kcal: float, target_kcal: int) -> str:
         f"\nHari ini: {number(day_total_kcal)} / {number(target_kcal)} kkal"
         f" ({_balance(day_total_kcal, target_kcal)} kkal)"
     )
+
+
+# Preset names below are validated by the handler (lowercase letters, digits, - and _).
+
+
+def preset_header(name: str) -> str:
+    return f"✅ Tercatat dari preset {name}"
+
+
+def preset_saved_text(preset: Preset, *, replaced: bool) -> str:
+    verb = "diperbarui" if replaced else "disimpan"
+    return (
+        f"⭐ Preset {preset.name} {verb}: {len(preset.items)} item, {number(preset.total_kcal)}"
+        f" kkal. Catat lagi dengan /eat {preset.name}"
+    )
+
+
+def preset_missing_text(name: str) -> str:
+    return f"Preset {name} tidak ada. Lihat daftarnya dengan /presets."
+
+
+def preset_deleted_text(name: str) -> str:
+    return f"🗑️ Preset {name} dihapus."
+
+
+def presets_text(presets: Sequence[Preset]) -> str:
+    if not presets:
+        return PRESETS_EMPTY_TEXT
+    lines = ["⭐ Presetmu"]
+    lines += [f"• {p.name} — {number(p.total_kcal)} kkal" for p in presets]
+    lines.append("Catat dengan /eat <nama>, hapus dengan /delpreset <nama>.")
+    return "\n".join(lines)

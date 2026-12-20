@@ -60,6 +60,18 @@ class Meal(NewMeal):
     bot_message_id: int | None
 
 
+@dataclass(frozen=True)
+class Preset:
+    name: str
+    items: tuple[MealItem, ...]
+    assumptions: tuple[str, ...]
+    total_kcal: float
+    protein_g: float
+    carbs_g: float
+    fat_g: float
+    confidence: float
+
+
 def _utc(moment: datetime) -> str:
     if moment.tzinfo is None:
         raise ValueError("timestamps must be timezone-aware")
@@ -109,12 +121,12 @@ class CalorieRepository:
             "UPDATE users SET daily_target_kcal = ? WHERE telegram_id = ?", (kcal, telegram_id)
         )
 
-    def add_meal(self, meal: NewMeal, now: datetime) -> Meal:
+    def add_meal(self, meal: NewMeal, now: datetime, status: MealStatus = "pending") -> Meal:
         try:
             cur = self._conn.execute(
                 "INSERT INTO meals (telegram_id, chat_id, eaten_at, items, assumptions, total_kcal,"
                 " protein_g, carbs_g, fat_g, confidence, photo_file_id, source_message_id,"
-                " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " created_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     meal.telegram_id,
                     meal.chat_id,
@@ -129,6 +141,7 @@ class CalorieRepository:
                     meal.photo_file_id,
                     meal.source_message_id,
                     _utc(now),
+                    status,
                 ),
             )
         except sqlite3.IntegrityError as exc:
@@ -147,6 +160,12 @@ class CalorieRepository:
     def meal_by_source(self, chat_id: int, source_message_id: int) -> Meal | None:
         row = self._conn.execute(
             f"{_SELECT} WHERE chat_id = ? AND source_message_id = ?", (chat_id, source_message_id)
+        ).fetchone()
+        return None if row is None else _meal(row)
+
+    def meal_by_bot_message(self, chat_id: int, bot_message_id: int) -> Meal | None:
+        row = self._conn.execute(
+            f"{_SELECT} WHERE chat_id = ? AND bot_message_id = ?", (chat_id, bot_message_id)
         ).fetchone()
         return None if row is None else _meal(row)
 
@@ -213,12 +232,59 @@ class CalorieRepository:
         )
         return [_meal(r) for r in rows]
 
+    def save_preset(self, telegram_id: int, name: str, meal: Meal, now: datetime) -> bool:
+        """Store or overwrite the user's preset `name` from a meal; True when it replaced one."""
+        replaced = self.preset(telegram_id, name) is not None
+        self._conn.execute(
+            "INSERT INTO presets (telegram_id, name, items, assumptions, total_kcal, protein_g,"
+            " carbs_g, fat_g, confidence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (telegram_id, name) DO UPDATE SET items = excluded.items,"
+            " assumptions = excluded.assumptions, total_kcal = excluded.total_kcal,"
+            " protein_g = excluded.protein_g, carbs_g = excluded.carbs_g, fat_g = excluded.fat_g,"
+            " confidence = excluded.confidence, created_at = excluded.created_at",
+            (
+                telegram_id,
+                name,
+                _items_json(meal.items),
+                json.dumps(list(meal.assumptions), ensure_ascii=False),
+                meal.total_kcal,
+                meal.protein_g,
+                meal.carbs_g,
+                meal.fat_g,
+                meal.confidence,
+                _utc(now),
+            ),
+        )
+        return replaced
+
+    def preset(self, telegram_id: int, name: str) -> Preset | None:
+        row = self._conn.execute(
+            f"{_SELECT_PRESET} WHERE telegram_id = ? AND name = ?", (telegram_id, name)
+        ).fetchone()
+        return None if row is None else _preset(row)
+
+    def presets(self, telegram_id: int) -> list[Preset]:
+        rows = self._conn.execute(
+            f"{_SELECT_PRESET} WHERE telegram_id = ? ORDER BY name", (telegram_id,)
+        )
+        return [_preset(r) for r in rows]
+
+    def delete_preset(self, telegram_id: int, name: str) -> bool:
+        cur = self._conn.execute(
+            "DELETE FROM presets WHERE telegram_id = ? AND name = ?", (telegram_id, name)
+        )
+        return cur.rowcount == 1
+
 
 # Counted toward totals: kept, or pending with its reply out (or the one id passed, being replied).
 _COUNTED = (
     "(status = 'confirmed' OR (status = 'pending' AND (bot_message_id IS NOT NULL OR id = ?)))"
 )
 _SUM_KCAL = "SELECT COALESCE(SUM(total_kcal), 0) FROM meals"
+_SELECT_PRESET = (
+    "SELECT name, items, assumptions, total_kcal, protein_g, carbs_g, fat_g, confidence"
+    " FROM presets"
+)
 _SELECT = (
     "SELECT id, telegram_id, chat_id, eaten_at, items, assumptions, total_kcal, protein_g, carbs_g,"
     " fat_g, confidence, photo_file_id, source_message_id, bot_message_id, status FROM meals"
@@ -232,6 +298,19 @@ def _items_json(items: tuple[MealItem, ...]) -> str:
 def _items(raw: str) -> tuple[MealItem, ...]:
     items: list[dict[str, Any]] = json.loads(raw)
     return tuple(MealItem(**i) for i in items)
+
+
+def _preset(row: sqlite3.Row) -> Preset:
+    return Preset(
+        name=str(row["name"]),
+        items=_items(row["items"]),
+        assumptions=tuple(json.loads(row["assumptions"])),
+        total_kcal=float(row["total_kcal"]),
+        protein_g=float(row["protein_g"]),
+        carbs_g=float(row["carbs_g"]),
+        fat_g=float(row["fat_g"]),
+        confidence=float(row["confidence"]),
+    )
 
 
 def _meal(row: sqlite3.Row) -> Meal:

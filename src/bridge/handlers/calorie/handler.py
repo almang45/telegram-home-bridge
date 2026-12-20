@@ -1,6 +1,7 @@
 """Calorie handler: photo or text in, one model call, a pending meal with buttons out."""
 
 import logging
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -26,6 +27,7 @@ from bridge.storage.calorie_repo import (
     Meal,
     MealStatus,
     NewMeal,
+    Preset,
     User,
 )
 
@@ -34,6 +36,7 @@ log = logging.getLogger(__name__)
 AUTO_CONFIRM_EVERY = timedelta(minutes=1)
 WEEK_DAYS = 7
 _CommandFn = Callable[[Incoming, User, str], Awaitable[Sequence[Outgoing]]]
+_PRESET_NAME = re.compile(rf"^[a-z0-9][a-z0-9_-]{{0,{render.PRESET_NAME_MAX - 1}}}$")
 
 _ACTION_STATUS: dict[str, MealStatus] = {
     render.ACTION_SAVE: "confirmed",
@@ -63,6 +66,10 @@ class CalorieHandler:
             "week": self._week,
             "target": self._target,
             "undo": self._undo,
+            "save": self._save_preset,
+            "eat": self._eat,
+            "presets": self._presets,
+            "delpreset": self._delete_preset,
         }
 
     async def handle_message(self, message: Incoming) -> Sequence[Outgoing]:
@@ -153,6 +160,91 @@ class CalorieHandler:
             # The meal's own message would otherwise still show it saved, or offer its buttons.
             out.append(Edit(meal.bot_message_id, render.CANCELLED_TEXT))
         return out
+
+    async def _save_preset(self, message: Incoming, user: User, arg: str) -> Sequence[Outgoing]:
+        name = arg.lower()
+        if not _PRESET_NAME.match(name):
+            return [Reply(render.PRESET_NAME_TEXT, message.message_id)]
+        meal = self._replied_meal(message)
+        if meal is None or meal.status == "deleted":
+            return [Reply(render.SAVE_NEEDS_REPLY_TEXT, message.message_id)]
+        if meal.telegram_id != user.telegram_id:
+            return [Reply(render.SAVE_NOT_OWN_TEXT, message.message_id)]
+        replaced = self._repo.save_preset(user.telegram_id, name, meal, self._now())
+        preset = self._repo.preset(user.telegram_id, name)
+        if preset is None:
+            raise LookupError("preset missing after save")
+        log.info("calorie.preset_saved", extra={"meal_id": meal.id, "replaced": replaced})
+        return [Reply(render.preset_saved_text(preset, replaced=replaced), message.message_id)]
+
+    def _replied_meal(self, message: Incoming) -> Meal | None:
+        """The meal whose bot reply, or whose own source message, the message replies to."""
+        target = message.reply_to_message_id
+        if target is None:
+            return None
+        return self._repo.meal_by_bot_message(message.chat_id, target) or self._repo.meal_by_source(
+            message.chat_id, target
+        )
+
+    async def _eat(self, message: Incoming, user: User, arg: str) -> Sequence[Outgoing]:
+        name = arg.lower()
+        if not _PRESET_NAME.match(name):
+            return [Reply(render.PRESET_NAME_TEXT, message.message_id)]
+        if message.message_id is None:
+            return []
+        stored = self._repo.meal_by_source(message.chat_id, message.message_id)
+        if stored is not None:
+            # Replayed after a crash: the meal is already logged.
+            return [self._eaten_reply(stored, user, name, message.message_id)]
+        preset = self._repo.preset(user.telegram_id, name)
+        if preset is None:
+            return [Reply(render.preset_missing_text(name), message.message_id)]
+        meal = self._log_preset(preset, message, user.telegram_id, message.message_id)
+        log.info("calorie.preset_eaten", extra={"meal_id": meal.id})
+        return [self._eaten_reply(meal, user, name, message.message_id)]
+
+    def _log_preset(
+        self, preset: Preset, message: Incoming, telegram_id: int, source_message_id: int
+    ) -> Meal:
+        now = self._now()
+        # The user chose a known menu, so it is saved at once; /undo takes it back.
+        return self._repo.add_meal(
+            NewMeal(
+                telegram_id=telegram_id,
+                chat_id=message.chat_id,
+                eaten_at=message.sent_at or now,
+                items=preset.items,
+                assumptions=preset.assumptions,
+                total_kcal=preset.total_kcal,
+                protein_g=preset.protein_g,
+                carbs_g=preset.carbs_g,
+                fat_g=preset.fat_g,
+                confidence=preset.confidence,
+                photo_file_id=None,
+                source_message_id=source_message_id,
+            ),
+            now,
+            status="confirmed",
+        )
+
+    def _eaten_reply(self, meal: Meal, user: User, name: str, reply_to: int) -> Reply:
+        return Reply(
+            self._text(meal, user, render.preset_header(name)),
+            reply_to,
+            on_sent=lambda message_id: self._repo.set_bot_message(meal.id, message_id),
+        )
+
+    async def _presets(self, message: Incoming, user: User, _arg: str) -> Sequence[Outgoing]:
+        presets = self._repo.presets(user.telegram_id)
+        return [Reply(render.presets_text(presets), message.message_id)]
+
+    async def _delete_preset(self, message: Incoming, user: User, arg: str) -> Sequence[Outgoing]:
+        name = arg.lower()
+        if not _PRESET_NAME.match(name):
+            return [Reply(render.PRESET_NAME_TEXT, message.message_id)]
+        if not self._repo.delete_preset(user.telegram_id, name):
+            return [Reply(render.preset_missing_text(name), message.message_id)]
+        return [Reply(render.preset_deleted_text(name), message.message_id)]
 
     async def _estimate_reply(self, message: Incoming, user: User, reply_to: int) -> Reply:
         """The message's single model call, and the reply rendered from its outcome."""
