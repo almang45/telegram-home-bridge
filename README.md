@@ -88,7 +88,14 @@ A group with `handler: calorie` logs meals per person from a photo, an album or 
 - The reply lists the items, total, macros, assumptions, today's total in the user's time zone
   and what is left of the daily target, with **Simpan / Koreksi / Batal** buttons. Only the
   person who sent the meal can press them; the message is edited afterwards so they are gone.
-  Koreksi and Batal soft-delete the meal (send it again with the right portion to correct it).
+  Batal soft-deletes the meal; Koreksi only explains how to correct (below) and keeps it.
+- **Correction:** a text reply to the bot's meal message (e.g. `nasinya cuma 100g`) re-estimates
+  that meal with one model call from its stored items plus the reply as data; the photo is not
+  downloaded or sent again. The same row is updated and saved, its old values are appended to
+  `meals.history`, and the bot message is edited (header "Dikoreksi", new day total). Only the
+  meal's owner can correct it; a cancelled meal cannot be corrected; `out_of_scope`, a low
+  confidence or a model error leave the meal unchanged with the usual fixed reply. A photo
+  reply, or a reply to any other message, is logged as a new meal.
   Meals nobody confirms are saved after `auto_confirm_after_min`; a meal whose reply never
   reached the chat is dropped instead, and never counts in "Hari ini" (a replay after a crash
   offers it again with fresh buttons). Auto-confirm only touches meals of the group's current chat. A button only works on

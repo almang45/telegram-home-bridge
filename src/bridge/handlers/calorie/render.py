@@ -63,13 +63,13 @@ CLARIFY_TEXT: dict[ClarifyTopic, str] = {
 
 SAVED_NOTICE = "Tersimpan."
 CANCELLED_NOTICE = "Dibatalkan."
-CORRECT_NOTICE = "Silakan kirim ulang."
+CORRECT_NOTICE = 'Balas (reply) pesan ini dengan koreksinya, misalnya "nasinya cuma 100 g".'
 
 CANCELLED_TEXT = "🗑️ Dibatalkan, tidak dicatat."
-CORRECT_TEXT = (
-    "✏️ Dibatalkan untuk dikoreksi. Kirim ulang foto atau tulis makanannya dengan porsi yang "
-    'benar, misalnya "nasi 1 piring, ayam goreng 1 potong".'
-)
+CORRECTED_HEADER = "✏️ Dikoreksi"
+CORRECTED_TEXT = "✏️ Catatan diperbarui."
+NOT_OWNER_CORRECT_TEXT = "Hanya pemilik catatan ini yang bisa mengoreksinya."
+CORRECT_DELETED_TEXT = "Catatan ini sudah dibatalkan. Kirim ulang makanannya untuk mencatat."
 SAVED_HEADER = "✅ Tersimpan"
 AUTO_SAVED_HEADER = "✅ Tersimpan otomatis"
 
