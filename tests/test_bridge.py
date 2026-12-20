@@ -425,9 +425,24 @@ async def test_drain_waits_for_in_flight_message(tmp_path: Path, core_repo: Core
     env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")])
     gate(env, GROUP_A).delays = {"m1": 0.02}
     await env.bridge.receive([make_update(1, text="m1")], 2)
+    await asyncio.sleep(0)  # m1 is in the handler when the drain starts
     assert await env.bridge.drain(grace_s=1)
     assert env.tg.texts() == ["m1"]
     assert core_repo.pending() == []
+
+
+async def test_drain_finishes_in_flight_but_starts_nothing_new(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")])
+    handler = gate(env, GROUP_A)
+    handler.delays = {"m1": 0.05, "m2": 0.0}
+    await env.bridge.receive([make_update(1, text="m1"), make_update(2, text="m2")], 3)
+    await asyncio.sleep(0)  # m1 is in the handler, m2 is queued
+    assert await env.bridge.drain(grace_s=1)
+    assert env.tg.texts() == ["m1"]
+    assert handler.started == ["m1"]
+    assert [uid for uid, _ in core_repo.pending()] == [2]
 
 
 async def test_reply_failure_is_logged_not_raised(

@@ -63,6 +63,17 @@ def test_message_timeout_must_cover_model_worst_case(tmp_path: Path) -> None:
         _load(tmp_path, {"limits": {"message_timeout_s": 120}, "groups": [_group()]})
 
 
+@pytest.mark.parametrize(
+    ("limits", "grace"),
+    [({}, 180), ({"message_timeout_s": 200}, 200), ({"shutdown_grace_s": 30}, 30)],
+)
+def test_shutdown_grace_defaults_to_message_timeout(
+    tmp_path: Path, limits: dict[str, float], grace: float
+) -> None:
+    config = _load(tmp_path, {"limits": limits, "groups": [_group()]})
+    assert config.limits.shutdown_grace_s == grace
+
+
 def test_same_chat_different_threads_allowed(tmp_path: Path) -> None:
     config = _load(tmp_path, {"groups": [_group(thread_id=1), _group(name="h", thread_id=2)]})
     assert len(config.groups) == 2

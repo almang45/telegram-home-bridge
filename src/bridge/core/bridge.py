@@ -58,6 +58,7 @@ class Bridge:
         self._migrated: set[int] = set()
         self._queues: dict[tuple[int, int | None], asyncio.Queue[_Job]] = {}
         self._workers: dict[tuple[int, int | None], asyncio.Task[None]] = {}
+        self._draining = False
 
     async def receive(self, updates: Sequence[Update], next_offset: int) -> None:
         """Persist a fetched batch, confirm it to Telegram via the offset, then admit it."""
@@ -173,6 +174,10 @@ class Bridge:
     async def _work(self, queue: asyncio.Queue[_Job]) -> None:
         while True:
             job = await queue.get()
+            if self._draining:
+                # Not started, so it stays in the inbox and replays on the next start.
+                queue.task_done()
+                continue
             try:
                 inc = job.incoming
                 with log_context(
@@ -253,7 +258,8 @@ class Bridge:
         await asyncio.gather(*(q.join() for q in self._queues.values()))
 
     async def drain(self, grace_s: float) -> bool:
-        """Let workers finish queued jobs for up to grace_s; unfinished ones stay in the inbox."""
+        """Finish in-flight jobs for up to grace_s; queued ones are not started and replay later."""
+        self._draining = True
         try:
             await asyncio.wait_for(self.join(), timeout=grace_s)
             drained = True

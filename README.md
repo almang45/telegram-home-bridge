@@ -37,8 +37,15 @@ the calorie (M2) and inventory (M5) handlers do not exist yet.
    no longer parses is kept with `failed_at` set (dead letter), logged as `update.dead_lettered`
    with its `update_id`, and skipped.
 
-On SIGTERM the bridge stops polling, drains the queues for `limits.shutdown_grace_s`, then closes
-the database. Exit codes: 0 clean stop, 78 bad config or rejected bot token, 1 runtime error.
+On SIGTERM the bridge stops polling, starts no new queued message (those stay in the inbox and
+replay on the next start), and gives in-flight messages `limits.shutdown_grace_s` to finish, then
+closes the database. Exit codes: 0 clean stop, 78 bad config or rejected bot token, 1 runtime error.
+
+`shutdown_grace_s` defaults to `message_timeout_s` (180 s), so a running model call completes
+instead of being cancelled and billed again on replay. The service manager must wait longer than
+that before SIGKILL: set `TimeoutStopSec=200` in the systemd unit (Quadlet: `[Service]` section,
+M4), or `podman stop -t 200` / `podman run --stop-timeout 200` when running by hand. Podman's
+default of 10 s would kill a busy bridge mid-call.
 
 ## Local development
 

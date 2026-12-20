@@ -10,7 +10,7 @@ limits:                            # all optional; defaults shown
   user_burst: 5                    # per-user token bucket size
   user_per_minute: 6               # per-user refill rate
   daily_model_calls: 200           # per group, resets at midnight in the group's tz
-  shutdown_grace_s: 8              # drain time on SIGTERM; keep below the container stop timeout
+  # shutdown_grace_s: 180         # drain time on SIGTERM; defaults to message_timeout_s
 groups:
   - name: family-test
     chat_id: -1000000000001
