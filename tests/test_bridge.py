@@ -1,17 +1,21 @@
 import asyncio
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 from telegram import Update
+from telegram.error import BadRequest, Forbidden
 
 from bridge.core import bridge as bridge_mod
 from bridge.core.bridge import Bridge
 from bridge.core.router import Router
 from bridge.storage.core_repo import CoreRepository
 from tests.fakes import (
+    ALICE,
+    BOB,
     GROUP_A,
     GROUP_B,
     FakeModelClient,
@@ -116,6 +120,58 @@ async def test_unsupported_update_is_completed(tmp_path: Path, core_repo: CoreRe
     await env.feed(poll)
     assert core_repo.is_processed(1)
     assert env.tg.sent == []
+
+
+# --- allowlist (#11) ---
+
+
+async def test_unknown_chat_is_dropped_and_bot_leaves(
+    tmp_path: Path, core_repo: CoreRepository, caplog: pytest.LogCaptureFixture
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "model")])
+    await env.feed(make_update(1, chat_id=-999, new_member=12345, text=None))
+    await env.feed(make_update(2, chat_id=-999, text="hello"))
+    assert env.model.calls == []
+    assert env.tg.sent == []
+    assert env.tg.left == [-999, -999]
+    rejected = [r for r in caplog.records if r.getMessage() == "update.rejected"]
+    assert rejected[0].levelno == logging.WARNING
+    assert core_repo.is_processed(1)
+
+
+async def test_unknown_user_is_dropped_silently(
+    tmp_path: Path, core_repo: CoreRepository, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "model")])
+    await env.feed(make_update(1, user_id=BOB, text="secret words"))
+    assert env.model.calls == []
+    assert env.tg.sent == []
+    assert env.tg.left == []
+    record = next(r for r in caplog.records if r.getMessage() == "update.rejected")
+    assert record.levelno == logging.WARNING
+    assert record.reason == "unknown_user"  # type: ignore[attr-defined]
+    assert "secret words" not in caplog.text
+
+
+async def test_unroutable_topic_in_known_chat_does_not_leave(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("t", GROUP_A, "model", thread_id=7)])
+    await env.feed(make_update(1, thread_id=8))
+    assert env.tg.left == []
+    assert env.model.calls == []
+
+
+@pytest.mark.parametrize(("admins", "expected"), [([], []), ([ALICE], ["model:hi"])])
+async def test_private_chat_requires_admin(
+    tmp_path: Path, core_repo: CoreRepository, admins: list[int], expected: list[str]
+) -> None:
+    env = build(tmp_path, core_repo, [group("dm", ALICE, "model")], admin_user_ids=admins)
+    await env.feed(make_update(1, chat_id=ALICE, chat_type="private"))
+    assert env.tg.texts() == expected
+    assert len(env.model.calls) == len(expected)
+    assert env.tg.left == []
 
 
 # --- queues and limits (#12) ---
@@ -247,6 +303,29 @@ async def test_drain_waits_for_in_flight_message(tmp_path: Path, core_repo: Core
     assert await env.bridge.drain(grace_s=1)
     assert env.tg.texts() == ["m1"]
     assert core_repo.pending() == []
+
+
+async def test_reply_failure_is_logged_not_raised(
+    tmp_path: Path,
+    core_repo: CoreRepository,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A)])
+
+    async def fail(*args: object) -> None:
+        raise BadRequest("message is too long")
+
+    async def forbid(*args: object) -> None:
+        raise Forbidden("bot was kicked")
+
+    monkeypatch.setattr(env.tg, "send", fail)
+    monkeypatch.setattr(env.tg, "answer_callback", fail)
+    monkeypatch.setattr(env.tg, "leave_chat", forbid)
+    await env.feed(make_update(1), callback_update(2), make_update(3, chat_id=-5))
+    events = [r.getMessage() for r in caplog.records]
+    assert {"reply.failed", "callback.answer_failed", "chat.leave_failed"} <= set(events)
+    assert all(core_repo.is_processed(i) for i in (1, 2, 3))
 
 
 async def test_worker_survives_storage_error(

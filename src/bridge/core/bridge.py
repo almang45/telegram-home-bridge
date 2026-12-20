@@ -25,6 +25,7 @@ TIMEOUT_TEXT = "Sorry, that took too long and was cancelled. Please try again."
 BUSY_TEXT = "I'm still working on earlier messages here. Please resend this in a moment."
 RATE_TEXT = "You're sending messages faster than I can handle. I'll ignore new ones for a bit."
 DAILY_TEXT = "This group reached today's limit for AI requests. I'll be back tomorrow."
+_GROUP_CHATS = frozenset({"group", "supergroup"})
 
 
 @dataclass(frozen=True)
@@ -105,9 +106,22 @@ class Bridge:
         log.info("update.queued", extra={"handler": route.group.handler})
 
     async def _authorize(self, incoming: Incoming) -> Route | None:
+        """The allowlist: anything that fails here never reaches a handler or the model."""
+        if incoming.chat_type == "private" and incoming.user_id not in self._config.admin_user_ids:
+            log.warning("update.rejected", extra={"reason": "private_not_admin"})
+            return None
         route = self._router.resolve(incoming.chat_id, incoming.thread_id)
         if route is None:
-            log.warning("update.rejected", extra={"reason": "unroutable"})
+            known = self._router.knows_chat(incoming.chat_id)
+            log.warning(
+                "update.rejected", extra={"reason": "unroutable" if known else "unknown_chat"}
+            )
+            if not known and incoming.chat_type in _GROUP_CHATS:
+                await self._leave(incoming.chat_id)
+            return None
+        if incoming.user_id not in route.group.allowed_users:
+            log.warning("update.rejected", extra={"reason": "unknown_user"})
+            return None
         return route
 
     def _queue_for(self, key: tuple[int, int | None]) -> asyncio.Queue[_Job]:
@@ -186,6 +200,14 @@ class Bridge:
             await self._telegram.answer_callback(callback_id)
         except TelegramError as exc:
             log.error("callback.answer_failed", extra={"error": type(exc).__name__})
+
+    async def _leave(self, chat_id: int) -> None:
+        try:
+            await self._telegram.leave_chat(chat_id)
+        except TelegramError as exc:
+            log.error("chat.leave_failed", extra={"error": type(exc).__name__})
+            return
+        log.warning("chat.left")
 
     async def join(self) -> None:
         """Wait until every queued job has been handled."""
