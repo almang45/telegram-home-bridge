@@ -9,7 +9,7 @@ from typing import Literal
 from PIL import Image as PILImage
 from PIL import ImageOps
 
-from bridge.core.model import Image
+from bridge.core.model import PHOTO_BUDGET_S, Image
 from bridge.core.telegram_api import DownloadError, FileSource, FileTooLargeError
 from bridge.core.updates import Incoming, PhotoSize
 
@@ -19,9 +19,6 @@ MAX_PIXELS = 40_000_000
 ALLOWED_MIME_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 _DECODERS = ("JPEG", "PNG", "WEBP")
 JPEG_QUALITY = 85
-# Download and decode of all photos together; leaves the model client's worst case (226.5 s)
-# inside the 270 s message timeout.
-PHOTO_BUDGET_S = 30.0
 
 # Pillow's own guard as a second line: it raises past twice this many pixels.
 PILImage.MAX_IMAGE_PIXELS = MAX_PIXELS

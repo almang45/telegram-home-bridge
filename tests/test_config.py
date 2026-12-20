@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from bridge.core.config import ConfigError, load_config, load_settings
-from bridge.core.model import WORST_CASE_S
+from bridge.core.model import PHOTO_BUDGET_S, WORST_CASE_S
 
 EXAMPLE = Path(__file__).parent.parent / "config" / "groups.example.yaml"
 HANDLERS = frozenset({"echo"})
@@ -65,7 +65,12 @@ def test_invalid_config_names_the_field(tmp_path: Path, data: object, field: str
 def test_message_timeout_must_cover_model_worst_case(tmp_path: Path) -> None:
     config = _load(tmp_path, {"groups": [_group()]})
     # Headroom for one photo download before the model call.
-    assert config.limits.message_timeout_s >= WORST_CASE_S + 30
+    assert config.limits.message_timeout_s >= WORST_CASE_S + PHOTO_BUDGET_S
+    floor = WORST_CASE_S + PHOTO_BUDGET_S
+    ok = _load(tmp_path, {"limits": {"message_timeout_s": floor}, "groups": [_group()]})
+    assert ok.limits.message_timeout_s == floor
+    with pytest.raises(ConfigError, match=r"limits\.message_timeout_s"):
+        _load(tmp_path, {"limits": {"message_timeout_s": floor - 0.5}, "groups": [_group()]})
     with pytest.raises(ConfigError, match=r"limits\.message_timeout_s"):
         _load(tmp_path, {"limits": {"message_timeout_s": 120}, "groups": [_group()]})
 

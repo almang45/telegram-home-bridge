@@ -38,6 +38,8 @@ def _attempt_budget_s(timeout: anthropic.Timeout) -> float:
 WORST_CASE_S = (MAX_RETRIES + 1) * _attempt_budget_s(REQUEST_TIMEOUT) + sum(
     min(SDK_INITIAL_RETRY_DELAY_S * 2**n, SDK_MAX_RETRY_DELAY_S) for n in range(MAX_RETRIES)
 )
+# Download and decode of all photos of one message together, before its model call.
+PHOTO_BUDGET_S = 30.0
 
 MediaType = Literal["image/jpeg", "image/png", "image/gif", "image/webp"]
 

@@ -21,11 +21,11 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from bridge.core.model import WORST_CASE_S
+from bridge.core.model import PHOTO_BUDGET_S, WORST_CASE_S
 from bridge.storage.core_repo import CORE_DB
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
-# Model worst case (226.5 s) plus headroom for downloading one photo before the call.
+# Photo budget (30 s) plus the model worst case (226.5 s), with headroom.
 DEFAULT_MESSAGE_TIMEOUT_S = 270.0
 _CORE_DB_FILES = frozenset(CORE_DB + suffix for suffix in ("", "-wal", "-shm", "-journal"))
 
@@ -124,9 +124,11 @@ class Limits(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     queue_size: int = Field(default=20, ge=1)
-    # Covers the model client's worst case (timeout x attempts + backoff), so a slow call is not
-    # cancelled after it was billed.
-    message_timeout_s: float = Field(default=DEFAULT_MESSAGE_TIMEOUT_S, ge=WORST_CASE_S)
+    # Covers the photo budget plus the model client's worst case (timeout x attempts + backoff),
+    # so a slow call is not cancelled after it was billed.
+    message_timeout_s: float = Field(
+        default=DEFAULT_MESSAGE_TIMEOUT_S, ge=PHOTO_BUDGET_S + WORST_CASE_S
+    )
     user_burst: int = Field(default=5, ge=1)
     user_per_minute: float = Field(default=6, gt=0)
     daily_model_calls: int = Field(default=200, ge=0)
