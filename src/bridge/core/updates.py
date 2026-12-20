@@ -48,6 +48,7 @@ class Incoming:
     callback_data: str | None = None
     # Server time the message was sent; None for callbacks, whose message may be old.
     sent_at: datetime | None = None
+    reply_to_message_id: int | None = None
 
     @property
     def queue_key(self) -> tuple[int, int | None]:
@@ -58,6 +59,14 @@ class Incoming:
 class Button:
     label: str
     data: str  # callback_data; the Bot API allows at most 64 bytes
+
+
+@dataclass(frozen=True)
+class Command:
+    """A bot command shown in Telegram's menu for a group's chat."""
+
+    name: str  # without the slash; Bot API: 1-32 of a-z, 0-9 and _
+    description: str
 
 
 @dataclass(frozen=True)
@@ -124,6 +133,7 @@ def from_update(update: Update) -> Incoming | None:
         media_group_id=message.media_group_id,
         user_name=message.from_user.first_name if message.from_user else None,
         sent_at=message.date,
+        reply_to_message_id=_reply_to(message),
     )
 
 
@@ -134,6 +144,16 @@ def _sizes(photo: Sequence[TgPhotoSize]) -> tuple[PhotoSize, ...]:
 def _documents(message: Message) -> tuple[Document, ...]:
     doc = message.document
     return () if doc is None else (Document(doc.file_id, doc.mime_type, doc.file_size),)
+
+
+def _reply_to(message: Message) -> int | None:
+    target = message.reply_to_message
+    if target is None:
+        return None
+    # In a forum topic every message "replies" to the topic's first message; that is no reply.
+    if message.is_topic_message and target.message_id == message.message_thread_id:
+        return None
+    return target.message_id
 
 
 def _thread_id(thread_id: int | None, is_topic: bool | None) -> int | None:

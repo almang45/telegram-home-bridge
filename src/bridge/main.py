@@ -45,6 +45,7 @@ async def run(
             config, REGISTRY, model, repo, settings.bridge_data_dir, files=telegram
         )
         bridge = Bridge(telegram, router, repo, config)
+        await bridge.register_commands()
         bridge.start_jobs()
         log.info("bridge started", extra={"groups": len(config.groups)})
         try:

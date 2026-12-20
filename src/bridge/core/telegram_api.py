@@ -3,10 +3,18 @@
 from collections.abc import Sequence
 from typing import Protocol
 
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters, Update
+from telegram import (
+    Bot,
+    BotCommand,
+    BotCommandScopeChat,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    ReplyParameters,
+    Update,
+)
 from telegram.error import TelegramError
 
-from bridge.core.updates import ALLOWED_UPDATES, Reply
+from bridge.core.updates import ALLOWED_UPDATES, Command, Reply
 
 
 class DownloadError(Exception):
@@ -36,6 +44,8 @@ class TelegramAPI(FileSource, Protocol):
     async def leave_chat(self, chat_id: int) -> None: ...
 
     async def answer_callback(self, callback_id: str, text: str | None = None) -> None: ...
+
+    async def set_commands(self, chat_id: int, commands: Sequence[Command]) -> None: ...
 
 
 class PtbTelegram:
@@ -78,6 +88,12 @@ class PtbTelegram:
 
     async def answer_callback(self, callback_id: str, text: str | None = None) -> None:
         await self.bot.answer_callback_query(callback_id, text=text)
+
+    async def set_commands(self, chat_id: int, commands: Sequence[Command]) -> None:
+        await self.bot.set_my_commands(
+            [BotCommand(c.name, c.description) for c in commands],
+            scope=BotCommandScopeChat(chat_id),
+        )
 
     async def download(self, file_id: str, max_bytes: int) -> bytes:
         try:

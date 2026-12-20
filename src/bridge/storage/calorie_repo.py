@@ -104,6 +104,11 @@ class CalorieRepository:
         ).fetchone()
         return None if row is None else User(int(row[0]), row[1], int(row[2]), str(row[3]))
 
+    def set_target(self, telegram_id: int, kcal: int) -> None:
+        self._conn.execute(
+            "UPDATE users SET daily_target_kcal = ? WHERE telegram_id = ?", (kcal, telegram_id)
+        )
+
     def add_meal(self, meal: NewMeal, now: datetime) -> Meal:
         try:
             cur = self._conn.execute(
@@ -114,7 +119,7 @@ class CalorieRepository:
                     meal.telegram_id,
                     meal.chat_id,
                     _utc(meal.eaten_at),
-                    json.dumps([asdict(i) for i in meal.items], ensure_ascii=False),
+                    _items_json(meal.items),
                     json.dumps(list(meal.assumptions), ensure_ascii=False),
                     meal.total_kcal,
                     meal.protein_g,
@@ -142,6 +147,15 @@ class CalorieRepository:
     def meal_by_source(self, chat_id: int, source_message_id: int) -> Meal | None:
         row = self._conn.execute(
             f"{_SELECT} WHERE chat_id = ? AND source_message_id = ?", (chat_id, source_message_id)
+        ).fetchone()
+        return None if row is None else _meal(row)
+
+    def latest_meal(self, telegram_id: int, chat_id: int) -> Meal | None:
+        """The user's most recently logged meal in the chat that is not deleted."""
+        row = self._conn.execute(
+            f"{_SELECT} WHERE telegram_id = ? AND chat_id = ? AND status != 'deleted'"
+            " ORDER BY id DESC LIMIT 1",
+            (telegram_id, chat_id),
         ).fetchone()
         return None if row is None else _meal(row)
 
@@ -183,39 +197,50 @@ class CalorieRepository:
         """
         start, end = local_day_bounds(day, tz)
         row = self._conn.execute(
-            "SELECT COALESCE(SUM(total_kcal), 0) FROM meals WHERE telegram_id = ?"
-            " AND eaten_at >= ? AND eaten_at < ? AND (status = 'confirmed'"
-            " OR (status = 'pending' AND (bot_message_id IS NOT NULL OR id = ?)))",
+            f"{_SUM_KCAL} WHERE telegram_id = ? AND eaten_at >= ? AND eaten_at < ? AND {_COUNTED}",
             (telegram_id, _utc(start), _utc(end), plus_meal),
         ).fetchone()
         return float(row[0])
 
-    def meals_between(self, telegram_id: int, first: date, last: date, tz: ZoneInfo) -> list[Meal]:
-        """Non-deleted meals from local day `first` through `last` inclusive, oldest first."""
+    def counted_meals(self, telegram_id: int, first: date, last: date, tz: ZoneInfo) -> list[Meal]:
+        """Meals from local day `first` through `last` that count toward totals, oldest first."""
         start, _ = local_day_bounds(first, tz)
         _, end = local_day_bounds(last, tz)
         rows = self._conn.execute(
-            f"{_SELECT} WHERE telegram_id = ? AND eaten_at >= ? AND eaten_at < ?"
-            " AND status != 'deleted' ORDER BY eaten_at, id",
-            (telegram_id, _utc(start), _utc(end)),
+            f"{_SELECT} WHERE telegram_id = ? AND eaten_at >= ? AND eaten_at < ? AND {_COUNTED}"
+            " ORDER BY eaten_at, id",
+            (telegram_id, _utc(start), _utc(end), None),
         )
         return [_meal(r) for r in rows]
 
 
+# Counted toward totals: kept, or pending with its reply out (or the one id passed, being replied).
+_COUNTED = (
+    "(status = 'confirmed' OR (status = 'pending' AND (bot_message_id IS NOT NULL OR id = ?)))"
+)
+_SUM_KCAL = "SELECT COALESCE(SUM(total_kcal), 0) FROM meals"
 _SELECT = (
     "SELECT id, telegram_id, chat_id, eaten_at, items, assumptions, total_kcal, protein_g, carbs_g,"
     " fat_g, confidence, photo_file_id, source_message_id, bot_message_id, status FROM meals"
 )
 
 
+def _items_json(items: tuple[MealItem, ...]) -> str:
+    return json.dumps([asdict(i) for i in items], ensure_ascii=False)
+
+
+def _items(raw: str) -> tuple[MealItem, ...]:
+    items: list[dict[str, Any]] = json.loads(raw)
+    return tuple(MealItem(**i) for i in items)
+
+
 def _meal(row: sqlite3.Row) -> Meal:
-    items: list[dict[str, Any]] = json.loads(row["items"])
     return Meal(
         id=int(row["id"]),
         telegram_id=int(row["telegram_id"]),
         chat_id=int(row["chat_id"]),
         eaten_at=datetime.fromisoformat(row["eaten_at"]),
-        items=tuple(MealItem(**i) for i in items),
+        items=_items(row["items"]),
         assumptions=tuple(json.loads(row["assumptions"])),
         total_kcal=float(row["total_kcal"]),
         protein_g=float(row["protein_g"]),

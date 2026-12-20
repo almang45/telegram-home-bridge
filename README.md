@@ -102,6 +102,21 @@ A group with `handler: calorie` logs meals per person from a photo, an album or 
   zone, created on the first message with `daily_target_kcal` and the group's `tz`) and `meals`.
   The handler has no access to `core.db` or other handlers' files.
 
+### Commands
+
+Answered from the group's database only, never with a model call. At start the bot registers
+them with `setMyCommands` scoped to each calorie group's chat (a failure is logged and the bot
+runs on without the menu). Any other `/command` gets the fixed out-of-scope reply.
+
+| Command | Effect |
+|---|---|
+| `/today` | Today's meals (time, items, kcal), total, macros and what is left of the target |
+| `/week` | Total per day for the last 7 days in the user's time zone; the average counts only days with a meal |
+| `/target <kkal>` | Sets the sender's daily target, 1000-5000 kcal; anything else shows the current target |
+| `/undo` | Deletes (soft) the sender's latest meal in this chat; never another person's |
+
+Totals count saved meals and pending ones whose reply reached the chat, as in "Hari ini".
+
 ## Local development
 
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.12.

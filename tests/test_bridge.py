@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from telegram import Update
-from telegram.error import BadRequest, Forbidden
+from telegram.error import BadRequest, Forbidden, TimedOut
 
 from bridge.core import bridge as bridge_mod
 from bridge.core.bridge import Bridge
@@ -923,3 +923,27 @@ async def test_album_of_documents_reaches_the_handler_merged(
     ]
     await env.feed(*docs)
     assert env.tg.texts() == ["photos=0 text=None documents=3"]
+
+
+async def test_commands_are_registered_once_per_chat(
+    tmp_path: Path, core_repo: CoreRepository, caplog: pytest.LogCaptureFixture
+) -> None:
+    env = build(
+        tmp_path,
+        core_repo,
+        [
+            group("a", GROUP_A, "menu"),
+            group("a-topic", GROUP_A, "menu", thread_id=3),
+            group("b", GROUP_B, "menu"),
+            group("c", -1003),  # echo: no commands, so no call
+        ],
+    )
+    env.tg.command_errors = [TimedOut()]
+    await env.bridge.register_commands()
+    # The first chat failed: logged, not raised, and the others still get their menu.
+    assert env.tg.commands == {GROUP_B: ("today", "week")}
+    assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == [
+        "commands.register_failed"
+    ]
+    await env.bridge.register_commands()
+    assert env.tg.commands == {GROUP_A: ("today", "week"), GROUP_B: ("today", "week")}

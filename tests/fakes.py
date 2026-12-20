@@ -14,7 +14,7 @@ from telegram import Update
 from bridge.core.config import AppConfig, load_config
 from bridge.core.model import Image, ModelError, SchemaMismatchError
 from bridge.core.telegram_api import DownloadError, FileTooLargeError
-from bridge.core.updates import Incoming, Outgoing, Reply
+from bridge.core.updates import Command, Incoming, Outgoing, Reply
 from bridge.handlers.base import HandlerDeps, ScheduledJob
 from bridge.handlers.calorie.handler import CalorieHandler
 from bridge.handlers.echo import EchoHandler
@@ -41,6 +41,7 @@ def make_update(
     new_member: int | None = None,
     date: int | None = None,
     service: dict[str, Any] | None = None,
+    reply_to: int | None = None,
 ) -> Update:
     message: dict[str, Any] = {
         "message_id": update_id * 10,
@@ -73,6 +74,12 @@ def make_update(
         message["document"] = {"file_unique_id": "d", **document}
     if new_member is not None:
         message["new_chat_members"] = [{"id": new_member, "is_bot": True, "first_name": "bot"}]
+    if reply_to is not None:
+        message["reply_to_message"] = {
+            "message_id": reply_to,
+            "date": message["date"],
+            "chat": message["chat"],
+        }
     message.update(service or {})
     key = "edited_message" if edited else "message"
     return Update.de_json({"update_id": update_id, key: message}, None)
@@ -122,6 +129,8 @@ class FakeTelegram:
         self.files: dict[str, bytes] = {}
         self.downloads: list[str] = []
         self.block = False
+        self.commands: dict[int, tuple[str, ...]] = {}
+        self.command_errors: list[BaseException] = []
 
     async def get_updates(self, offset: int | None, timeout: int) -> Sequence[Update]:
         self.offsets.append(offset)
@@ -149,6 +158,11 @@ class FakeTelegram:
     async def answer_callback(self, callback_id: str, text: str | None = None) -> None:
         self.answered.append(callback_id)
         self.notices.append(text)
+
+    async def set_commands(self, chat_id: int, commands: Sequence[Command]) -> None:
+        if self.command_errors:
+            raise self.command_errors.pop(0)
+        self.commands[chat_id] = tuple(c.name for c in commands)
 
     async def download(self, file_id: str, max_bytes: int) -> bytes:
         self.downloads.append(file_id)
@@ -288,7 +302,13 @@ class GateHandler(EchoHandler):
         return ()
 
 
+class MenuHandler(EchoHandler):
+    def commands(self) -> Sequence[Command]:
+        return (Command("today", "x"), Command("week", "y"))
+
+
 REGISTRY = {
+    "menu": MenuHandler,
     "echo": EchoHandler,
     "model": ModelHandler,
     "careful": CarefulHandler,

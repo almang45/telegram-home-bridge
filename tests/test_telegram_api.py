@@ -6,7 +6,7 @@ from telegram import Bot
 from telegram.request import BaseRequest, RequestData
 
 from bridge.core.telegram_api import DownloadError, FileTooLargeError, PtbTelegram
-from bridge.core.updates import Button, Reply
+from bridge.core.updates import Button, Command, Reply
 
 TOKEN = "123456:fake-token-for-adapter-tests"
 
@@ -90,6 +90,16 @@ async def test_adapter_calls_bot_api() -> None:
     assert keyboard == [[{"text": "Simpan", "callback_data": "cal:s:1"}]]
     # Editing without reply_markup is what removes the buttons.
     assert calls["editMessageText"] == {"chat_id": -1, "message_id": 5, "text": "done"}
+
+
+async def test_commands_are_scoped_to_the_chat() -> None:
+    request = RecordingRequest()
+    bot = Bot(TOKEN, request=request, get_updates_request=request)
+    async with bot:
+        await PtbTelegram(bot).set_commands(-7, (Command("today", "Ringkasan hari ini"),))
+    [params] = [p for name, p in request.calls if name == "setMyCommands"]
+    assert params["scope"] == {"type": "chat", "chat_id": -7}
+    assert [c["command"] for c in params["commands"]] == ["today"]
 
 
 async def test_download_reads_into_memory() -> None:

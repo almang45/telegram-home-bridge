@@ -9,7 +9,7 @@ from typing import Protocol
 from bridge.core.config import AppConfig, Group
 from bridge.core.model import ModelClient
 from bridge.core.telegram_api import FileSource
-from bridge.core.updates import Incoming, Outgoing
+from bridge.core.updates import Command, Incoming, Outgoing
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,8 @@ class Handler(Protocol):
     async def handle_callback(self, callback: Incoming) -> Sequence[Outgoing]: ...
 
     def scheduled_jobs(self) -> Sequence[ScheduledJob]: ...
+
+    def commands(self) -> Sequence[Command]: ...
 
 
 HandlerFactory = Callable[[HandlerDeps], Handler]
