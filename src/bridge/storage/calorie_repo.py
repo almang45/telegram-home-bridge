@@ -170,11 +170,11 @@ class CalorieRepository:
         return None if row is None else _meal(row)
 
     def latest_meal(self, telegram_id: int, chat_id: int) -> Meal | None:
-        """The user's most recently logged meal in the chat that is not deleted."""
+        """The user's most recently logged meal in the chat that counts toward totals."""
         row = self._conn.execute(
-            f"{_SELECT} WHERE telegram_id = ? AND chat_id = ? AND status != 'deleted'"
+            f"{_SELECT} WHERE telegram_id = ? AND chat_id = ? AND {_COUNTED}"
             " ORDER BY id DESC LIMIT 1",
-            (telegram_id, chat_id),
+            (telegram_id, chat_id, None),
         ).fetchone()
         return None if row is None else _meal(row)
 

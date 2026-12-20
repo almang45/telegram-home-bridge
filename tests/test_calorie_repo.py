@@ -176,15 +176,16 @@ def test_user_lookup(repo: CalorieRepository) -> None:
     assert u.daily_target_kcal == 2000
 
 
-def test_latest_meal_is_the_users_newest_not_deleted_in_the_chat(repo: CalorieRepository) -> None:
+def test_latest_meal_is_the_users_newest_counted_in_the_chat(repo: CalorieRepository) -> None:
     repo.ensure_user(2, "b", 1800, "Asia/Jakarta")
-    a = repo.add_meal(meal(1, NOW), NOW)
-    b = repo.add_meal(meal(2, NOW), NOW)
-    repo.add_meal(meal(3, NOW, user=2), NOW)
-    repo.add_meal(meal(4, NOW, chat=-7), NOW)
-    assert repo.latest_meal(1, -5) == b
+    a = seen(repo, meal(1, NOW))
+    b = seen(repo, meal(2, NOW))
+    repo.add_meal(meal(5, NOW), NOW)  # its reply never went out
+    seen(repo, meal(3, NOW, user=2))
+    seen(repo, meal(4, NOW, chat=-7))
+    assert repo.latest_meal(1, -5) == repo.meal(b.id)
     assert repo.set_status(b.id, "deleted", expected="pending")
-    assert repo.latest_meal(1, -5) == a
+    assert repo.latest_meal(1, -5) == repo.meal(a.id)
     assert repo.latest_meal(3, -5) is None
 
 

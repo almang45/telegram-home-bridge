@@ -337,3 +337,12 @@ async def test_presets_lists_and_delpreset_removes(env: Env) -> None:
     assert (await command(env, 10, "/delpreset pagi")).text == render.preset_missing_text("pagi")
     assert (await command(env, 11, "/eat pagi")).text == render.preset_missing_text("pagi")
     assert [p.name for p in env.repo.presets(ALICE)] == ["siang"]
+
+
+async def test_undo_skips_a_meal_whose_reply_never_went_out(env: Env) -> None:
+    seen = await log_meal(env, 1)
+    await env.handler.handle_message(msg(2, "nasi"))  # reply lost: unseen, never counted
+    out = await env.handler.handle_message(msg(3, "/undo"))
+    assert out[1] == Edit(seen, render.CANCELLED_TEXT)
+    meals = [env.repo.meal_by_source(GROUP_A, source) for source in (10, 20)]
+    assert [m.status if m else None for m in meals] == ["deleted", "pending"]
