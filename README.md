@@ -166,6 +166,10 @@ never logged, and redacted from log lines. Do not also set `ANTHROPIC_API_KEY` o
 - One call has a hard limit of 200 s (3 API attempts x 60 s via `API_TIMEOUT_MS` and
   `CLAUDE_CODE_MAX_RETRIES=2`, plus start-up); the CLI's process group is then killed, as on
   shutdown. `message_timeout_s` must be at least 30 s (photos) + 205 s.
+- Calls run one at a time (they share the CLI's config dir). The wait for a running call counts
+  against the waiting message's `message_timeout_s`, which covers one call, not a queue: if
+  another chat's call is still running, a message can time out and get the timeout reply, and its
+  `daily_model_calls` slot is already spent.
 - Two image targets. `runtime` has no Claude Code binary: CI builds, scans and publishes only
   this one (also the image on GHCR and the CI `image` artifact). `bundled` = `runtime` plus the
   Claude Code native binary at a pinned version, checked against the SHA-256 from the release's
