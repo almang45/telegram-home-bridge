@@ -63,6 +63,15 @@ def test_invalid_config_exits_with_config_code(
     assert env["TELEGRAM_BOT_TOKEN"] not in out
 
 
+def test_empty_token_exits_with_config_code(
+    env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "")
+    with pytest.raises(SystemExit) as exc:
+        bridge_main.main()
+    assert exc.value.code == bridge_main.EXIT_CONFIG
+
+
 def test_failed_migration_exits_nonzero(
     env: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

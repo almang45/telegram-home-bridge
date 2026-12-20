@@ -35,8 +35,8 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(extra="ignore", frozen=True)
 
-    telegram_bot_token: SecretStr
-    anthropic_api_key: SecretStr
+    telegram_bot_token: SecretStr = Field(min_length=1)
+    anthropic_api_key: SecretStr = Field(min_length=1)
     bridge_data_dir: Path = Path("/data")
     bridge_config_file: Path = Path("config/groups.yaml")
 

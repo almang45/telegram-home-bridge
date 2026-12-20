@@ -79,6 +79,16 @@ def test_missing_secret_names_variable(monkeypatch: pytest.MonkeyPatch) -> None:
         load_settings()
 
 
+@pytest.mark.parametrize("name", ["TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"])
+def test_empty_secret_is_rejected(
+    secrets_env: dict[str, str], monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv(name, "")
+    with pytest.raises(ConfigError, match=name.lower()) as exc:
+        load_settings()
+    assert not any(value in str(exc.value) for value in secrets_env.values())
+
+
 def test_secrets_not_in_repr_or_logs(
     secrets_env: dict[str, str], caplog: pytest.LogCaptureFixture
 ) -> None:
