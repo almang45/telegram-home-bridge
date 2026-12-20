@@ -25,7 +25,7 @@ from bridge.core.model import PHOTO_BUDGET_S, WORST_CASE_S
 from bridge.storage.core_repo import CORE_DB
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
-# Photo budget (30 s) plus the model worst case (226.5 s), with headroom.
+# Photo budget (30 s) plus the model worst case (205 s), with headroom.
 DEFAULT_MESSAGE_TIMEOUT_S = 270.0
 _CORE_DB_FILES = frozenset(CORE_DB + suffix for suffix in ("", "-wal", "-shm", "-journal"))
 
@@ -48,7 +48,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(extra="ignore", frozen=True)
 
     telegram_bot_token: _Secret
-    anthropic_api_key: _Secret
+    # From `claude setup-token`; the bot calls the model through the Claude Code CLI with it.
+    claude_code_oauth_token: _Secret
     bridge_data_dir: Path = Path("/data")
     bridge_config_file: Path = Path("config/groups.yaml")
 
@@ -126,8 +127,8 @@ class Limits(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     queue_size: int = Field(default=20, ge=1)
-    # Covers the photo budget plus the model client's worst case (timeout x attempts + backoff),
-    # so a slow call is not cancelled after it was billed.
+    # Covers the photo budget plus the model client's worst case (the CLI's hard call timeout),
+    # so a slow call is not cancelled after it used quota.
     message_timeout_s: float = Field(
         default=DEFAULT_MESSAGE_TIMEOUT_S, ge=PHOTO_BUDGET_S + WORST_CASE_S
     )

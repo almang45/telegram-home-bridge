@@ -19,7 +19,7 @@ _context: ContextVar[dict[str, object] | None] = ContextVar("log_context", defau
 _RECORD_ATTRS = frozenset(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {"message"}
 _REDACTED = "[REDACTED]"
 # Telegram's client logs request URLs, which embed the bot token.
-_NOISY_LOGGERS = ("httpx", "httpx2", "httpcore", "httpcore2", "telegram", "anthropic")
+_NOISY_LOGGERS = ("httpx", "httpx2", "httpcore", "httpcore2", "telegram")
 
 
 @contextmanager

@@ -26,6 +26,7 @@ def env(
 ) -> dict[str, str]:
     monkeypatch.setenv("BRIDGE_CONFIG_FILE", str(EXAMPLE))
     monkeypatch.setenv("BRIDGE_HEARTBEAT_FILE", str(tmp_path / "hb"))
+    monkeypatch.setattr("bridge.main.shutil.which", lambda name: f"/fake/bin/{name}")
     return secrets_env
 
 
@@ -89,7 +90,7 @@ async def test_serve_registers_signals_and_closes_bot(
     monkeypatch.setattr(bridge_main, "Bot", FakeBot)
     monkeypatch.setattr(bridge_main, "run", fake_run)
     settings, config = bridge_main.load()
-    await asyncio.wait_for(bridge_main.serve(settings, config), timeout=2)
+    await asyncio.wait_for(bridge_main.serve(settings, config, Path("claude")), timeout=2)
     assert set(handlers) == {signal.SIGTERM, signal.SIGINT}
     assert events == ["init", "enter", "run", "exit"]
 
@@ -128,6 +129,21 @@ def test_empty_token_exits_with_config_code(
     assert exc.value.code == bridge_main.EXIT_CONFIG
 
 
+def test_missing_claude_cli_exits_with_config_code(
+    env: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("bridge.main.shutil.which", lambda name: None)
+
+    async def serve_reached(*args: object) -> None:
+        raise AssertionError("a missing CLI must fail before serving")
+
+    monkeypatch.setattr(bridge_main, "serve", serve_reached)
+    with pytest.raises(SystemExit) as exc:
+        bridge_main.main()
+    assert exc.value.code == bridge_main.EXIT_CONFIG
+    assert "claude CLI not found" in capsys.readouterr().out
+
+
 def test_rejected_token_exits_with_config_code(
     env: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -148,7 +164,7 @@ def test_runtime_error_exits_with_runtime_code(
     (migrations / "0001_bad.sql").write_text("CREATE TABLE t (;", encoding="utf-8")
     monkeypatch.setattr(core_repo, "CORE_MIGRATIONS", migrations)
 
-    async def fake_serve(settings: Any, config: Any) -> None:
+    async def fake_serve(settings: Any, config: Any, claude: Path) -> None:
         await bridge_main.run(settings, config, FakeTelegram(), FakeModelClient(), asyncio.Event())
 
     monkeypatch.setattr(bridge_main, "serve", fake_serve)

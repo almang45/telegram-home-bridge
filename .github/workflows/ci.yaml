@@ -59,6 +59,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          # Never `bundled`: CI output must not contain the Claude Code binary.
+          target: runtime
           platforms: linux/amd64,linux/arm64
           push: false
           cache-from: type=gha
@@ -68,6 +70,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          # Never `bundled`: CI output must not contain the Claude Code binary.
+          target: runtime
           platforms: linux/amd64
           tags: ${{ env.IMAGE_NAME }}:scan
           outputs: type=docker,dest=${{ runner.temp }}/image.tar
@@ -153,6 +157,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          # Never `bundled`: CI output must not contain the Claude Code binary.
+          target: runtime
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

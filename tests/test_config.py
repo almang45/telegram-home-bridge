@@ -114,13 +114,13 @@ def test_invalid_yaml(tmp_path: Path) -> None:
 
 def test_missing_secret_names_variable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-fake")
     with pytest.raises(ConfigError, match="telegram_bot_token"):
         load_settings()
 
 
 @pytest.mark.parametrize("value", ["", "   ", "\n\t"])
-@pytest.mark.parametrize("name", ["TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"])
+@pytest.mark.parametrize("name", ["TELEGRAM_BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"])
 def test_empty_secret_is_rejected(
     secrets_env: dict[str, str], monkeypatch: pytest.MonkeyPatch, name: str, value: str
 ) -> None:
@@ -141,6 +141,6 @@ def test_secrets_not_in_repr_or_logs(
     settings = load_settings()
     logging.getLogger("t").info("settings %s %r", settings, settings)
     rendered = repr(settings) + str(settings) + caplog.text + settings.model_dump_json()
-    for name in ("TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY"):
+    for name in ("TELEGRAM_BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
         assert secrets_env[name] not in rendered
     assert settings.telegram_bot_token.get_secret_value() == secrets_env["TELEGRAM_BOT_TOKEN"]

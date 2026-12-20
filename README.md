@@ -1,7 +1,7 @@
 # telegram-home-bridge
 
 Telegram bot bridge for the household. Each Telegram chat is routed by `chat_id` to a handler:
-first calorie tracking from food photos (Anthropic Messages API), later inventory.
+first calorie tracking from food photos (Claude via the Claude Code CLI), later inventory.
 
 ## Architecture
 
@@ -111,7 +111,7 @@ uv sync --locked
 uv run pre-commit install   # installs pre-commit and commit-msg hooks
 make lint test
 make run                    # BRIDGE_DATA_DIR=./data
-make build                  # container image via podman (CONTAINER=docker to override)
+make build                  # local `bundled` image via podman (CONTAINER=docker to override)
 ```
 
 Run the image the way production does (`--read-only` keeps a tmpfs on `/tmp` for the heartbeat;
@@ -133,11 +133,60 @@ data dir, known `tz`); any error is logged with the offending field and the proc
 | `BRIDGE_DATA_DIR` | `/data` | Writable state directory (SQLite, healthcheck probe) |
 | `BRIDGE_CONFIG_FILE` | `config/groups.yaml` | Routing config, relative to the working directory |
 | `TELEGRAM_BOT_TOKEN` | – | Bot token from BotFather (required) |
-| `ANTHROPIC_API_KEY` | – | Anthropic Messages API key (required) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | – | Claude Code OAuth token from `claude setup-token` (required) |
 | `BRIDGE_HEARTBEAT_FILE` | `/tmp/bridge-heartbeat` | Touched every poll cycle; read by the healthcheck |
 | `BRIDGE_HEARTBEAT_MAX_AGE_S` | `90` | Healthcheck fails when the heartbeat is older |
 
 Secrets come from Podman secrets or the environment; never commit them.
+
+### Model backend (Claude Code CLI)
+
+The bot calls the model through `claude -p` on the bot owner's Claude subscription; there is no
+Anthropic API key. Create the token once, on a machine where you are logged in to Claude Code:
+
+```sh
+claude setup-token          # prints a one-year OAuth token; it is not saved anywhere
+```
+
+Pass it as `CLAUDE_CODE_OAUTH_TOKEN` (a Podman secret in production, M4). The token is stripped,
+never logged, and redacted from log lines. Do not also set `ANTHROPIC_API_KEY` or
+`ANTHROPIC_AUTH_TOKEN`: the CLI would prefer them; the bot does not pass them to the CLI anyway.
+
+- Quota is shared with every other Claude Code use on the same account. `limits.daily_model_calls`
+  stays the bot's brake; a hit usage limit becomes `ModelQuotaError` and the user sees the fixed
+  "estimate failed" text.
+- Each call is isolated from any personal Claude Code setup: its own config dir
+  `$BRIDGE_DATA_DIR/claude` (also `HOME` and `TMPDIR` of the CLI), `--setting-sources ""`,
+  `--strict-mcp-config`, `--tools ""`, `--safe-mode`, `--disable-slash-commands`,
+  `--no-session-persistence` and the bot's own `--system-prompt`. The environment is built from
+  scratch, so `TELEGRAM_BOT_TOKEN` never reaches the CLI. `--bare` is not used: it ignores OAuth.
+- Photos go to the CLI as base64 image blocks on stdin (`--input-format stream-json`), never as
+  files. The prompt goes over stdin, the token over the environment, so neither shows in `ps`.
+- The structured output (`--json-schema`) is validated again with the same Pydantic model.
+- One call has a hard limit of 200 s (3 API attempts x 60 s via `API_TIMEOUT_MS` and
+  `CLAUDE_CODE_MAX_RETRIES=2`, plus start-up); the CLI's process group is then killed, as on
+  shutdown. `message_timeout_s` must be at least 30 s (photos) + 205 s.
+- Calls run one at a time (they share the CLI's config dir). The wait for a running call counts
+  against the waiting message's `message_timeout_s`, which covers one call, not a queue: if
+  another chat's call is still running, a message can time out and get the timeout reply, and its
+  `daily_model_calls` slot is already spent.
+- Two image targets. `runtime` has no Claude Code binary: CI builds, scans and publishes only
+  this one (also the image on GHCR and the CI `image` artifact). `bundled` = `runtime` plus the
+  Claude Code native binary at a pinned version, checked against the SHA-256 from the release's
+  signed `manifest.json` (see `Dockerfile`). The repo is public and Claude Code is Anthropic's
+  proprietary software ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance):
+  the binary must not be modified, and shipping it to others falls under the Commercial Terms),
+  so the binary is never redistributed: build `bundled` yourself on the host that runs the bot
+  (`make build`, or `podman build --format docker --target bundled -t telegram-home-bridge .`) and
+  run that image. The GHCR `runtime` image cannot call the model: it exits 78 with
+  `claude CLI not found on PATH`.
+
+Local run: install Claude Code (`curl -fsSL https://claude.ai/install.sh | bash`), then
+
+```sh
+export TELEGRAM_BOT_TOKEN=... CLAUDE_CODE_OAUTH_TOKEN=...
+make run                    # the CLI's config lives in ./data/claude, not in ~/.claude
+```
 
 ## CI
 
