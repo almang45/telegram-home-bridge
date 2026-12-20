@@ -183,10 +183,13 @@ def _images(set_dir: Path, case: Case, max_side: int) -> tuple[Image, ...]:
 
 
 async def run_case(
-    model: ModelClient, model_id: str, set_dir: Path, case: Case, settings: CalorieSettings
+    model: ModelClient,
+    model_id: str,
+    case: Case,
+    images: tuple[Image, ...],
+    settings: CalorieSettings,
 ) -> CaseResult:
     """One estimate, the same call the bot makes; a model error is a result, not a crash."""
-    images = _images(set_dir, case, settings.photo_max_side_px)
     schema = estimate_schema(SUPPORTED_INTENTS)
     try:
         est = await estimate(model, model_id=model_id, schema=schema, text=case.text, images=images)
@@ -249,7 +252,7 @@ def prompt_version() -> str:
 
 def write_results(
     set_dir: Path,
-    config: dict[str, str | int | float | None],
+    config: dict[str, str | int | float | bool | None],
     results: Sequence[CaseResult],
     summary: Summary,
     now: datetime,
@@ -292,10 +295,18 @@ def compare(set_dir: Path) -> str:
 
 
 async def evaluate(
-    model: ModelClient, model_id: str, set_dir: Path, settings: CalorieSettings
-) -> list[CaseResult]:
+    model: ModelClient,
+    model_id: str,
+    set_dir: Path,
+    settings: CalorieSettings,
+    results: list[CaseResult],
+) -> None:
+    """Appends to results as each case finishes, so an interrupted run keeps what it paid for."""
     manifest = load_manifest(set_dir)
-    return [await run_case(model, model_id, set_dir, c, settings) for c in manifest.cases]
+    # Every photo is checked before the first model call: a typo fails fast, not mid-run.
+    images = [_images(set_dir, c, settings.photo_max_side_px) for c in manifest.cases]
+    for case, case_images in zip(manifest.cases, images, strict=True):
+        results.append(await run_case(model, model_id, case, case_images, settings))
 
 
 def _client(home: Path) -> ClaudeCliModelClient:
@@ -316,29 +327,42 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--label", help="free-form note stored with the results")
     parser.add_argument("--compare", action="store_true", help="tabulate the saved runs only")
     args = parser.parse_args(argv)
+    settings = CalorieSettings()
+    results: list[CaseResult] = []
     try:
         if args.compare:
             print(compare(args.set_dir))
             return 0
-        settings = CalorieSettings()
         # A fresh CLI home per run: nothing from the bot's ./data/claude is read or written.
         with tempfile.TemporaryDirectory(prefix="eval-claude-") as home:
-            results = asyncio.run(evaluate(_client(Path(home)), args.model, args.set_dir, settings))
+            client = _client(Path(home))
+            asyncio.run(evaluate(client, args.model, args.set_dir, settings, results))
     except EvalError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    summary = summarize(results)
-    config: dict[str, str | int | float | None] = {
+    except (KeyboardInterrupt, Exception):
+        if results:
+            path = _save(args, settings, results, partial=True)
+            print(f"Stopped early; saved {len(results)} case(s) to {path}", file=sys.stderr)
+        raise
+    path = _save(args, settings, results, partial=False)
+    print(table(results, summarize(results)))
+    print(f"\nSaved {path}")
+    return 0
+
+
+def _save(
+    args: argparse.Namespace, settings: CalorieSettings, results: list[CaseResult], *, partial: bool
+) -> Path:
+    config: dict[str, str | int | float | bool | None] = {
         "model": args.model,
         "prompt_version": prompt_version(),
         "label": args.label,
         "photo_max_side_px": settings.photo_max_side_px,
         "min_confidence": settings.min_confidence,
+        "partial": partial,
     }
-    path = write_results(args.set_dir, config, results, summary, datetime.now(UTC))
-    print(table(results, summary))
-    print(f"\nSaved {path}")
-    return 0
+    return write_results(args.set_dir, config, results, summarize(results), datetime.now(UTC))
 
 
 if __name__ == "__main__":

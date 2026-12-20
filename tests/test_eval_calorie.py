@@ -166,6 +166,43 @@ def test_bad_photo_stops_the_run(
     assert not (set_dir / "results").exists()
 
 
+def test_photos_are_checked_before_the_first_model_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = {"id": "late", "photos": ["missing.jpg"], "total_kcal": 1}
+    set_dir = make_set(tmp_path, [CASES[1], bad])
+    model = scripted(monkeypatch, meal_payload())
+    assert eval_calorie.main([str(set_dir)]) == eval_calorie.EXIT_USAGE
+    assert "case late" in capsys.readouterr().err
+    assert model.calls == []
+
+
+class StopsAfterOne(ScriptedModel):
+    def __init__(self, exc: BaseException, *responses: Any) -> None:
+        super().__init__(*responses)
+        self.exc = exc
+
+    async def complete(self, schema: Any, **kw: Any) -> Any:
+        if self.calls:
+            raise self.exc
+        return await super().complete(schema, **kw)
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt(), RuntimeError("bug")])
+def test_interrupted_run_saves_the_cases_done_so_far(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: BaseException
+) -> None:
+    set_dir = make_set(tmp_path, CASES)
+    model = StopsAfterOne(exc, meal_payload(item("nasi goreng", 300, 550)))
+    monkeypatch.setattr(eval_calorie, "_client", lambda home: model)
+    with pytest.raises(type(exc)):
+        eval_calorie.main([str(set_dir)])
+    [saved] = (set_dir / "results").glob("*.json")
+    body = json.loads(saved.read_text(encoding="utf-8"))
+    assert body["config"]["partial"] is True
+    assert [c["id"] for c in body["cases"]] == ["photo"]
+
+
 def test_missing_token_is_a_usage_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

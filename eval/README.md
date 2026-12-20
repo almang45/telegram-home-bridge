@@ -23,13 +23,16 @@ cases:
       - {name: rendang, kcal: 330}
 ```
 
-Items are matched by name (one contains the other, case and spacing ignored); unmatched
+Items are matched by name, case and spacing ignored: exact names first, then one name
+containing the other, longest names first (so `nasi` never takes `nasi goreng`); unmatched
 reference items count in "items matched" but not in the item error.
 
 ## Run
 
 Needs the Claude Code CLI on `PATH` and `CLAUDE_CODE_OAUTH_TOKEN` (as for the bot). Each run
-uses a fresh temporary CLI home, never `./data/claude`.
+uses a fresh temporary CLI home, never `./data/claude`. All photos are read and checked before
+the first model call; a run stopped by Ctrl-C or an unexpected error still saves the cases it
+finished (`"partial": true` in the results file).
 
 ```bash
 uv run python -m scripts.eval_calorie eval/<set> --model claude-sonnet-5-5 --label "baseline"
