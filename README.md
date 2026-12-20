@@ -34,6 +34,12 @@ the calorie (M2) and inventory (M5) handlers do not exist yet.
 3. Per-user token bucket for live traffic only (backlog from downtime and replayed inbox entries
    are never rate limited), then one serial queue per `(chat_id, thread_id)`; chats run in parallel.
    A full queue makes intake wait instead of dropping, so Telegram keeps holding later updates.
+   An album (media group) arrives as one update per photo. The first part takes its place in
+   the queue and later parts join it until 1.5 s pass without a new part or 10 parts arrived;
+   the handler then sees one message with every photo and the first caption. All parts are
+   completed together, and parts left in the inbox by a crash are merged again on replay. A part
+   that arrives after the album closed (or while intake waits on a full queue) is handled as a
+   message of its own.
 4. The handler runs with a timeout; a daily model-call cap per group is enforced before the API.
 5. The update is marked processed *before* the reply is sent: a crash costs at most one reply,
    never a duplicate. Unfinished inbox entries are replayed in order on the next start; one that
