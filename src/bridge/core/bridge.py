@@ -54,6 +54,8 @@ class Bridge:
         self._rate = UserRateLimiter(limits.user_burst, limits.user_per_minute, clock)
         self._rate_notice = Throttle()
         self._daily_notice = Throttle()
+        # Supergroups migrated from a configured group: never left, never routed until configured.
+        self._migrated: set[int] = set()
         self._queues: dict[tuple[int, int | None], asyncio.Queue[_Job]] = {}
         self._workers: dict[tuple[int, int | None], asyncio.Task[None]] = {}
 
@@ -76,6 +78,11 @@ class Bridge:
         """Queue an update for its chat; waits for room, so a full queue holds back intake."""
         correlation_id = new_correlation_id()
         with log_context(correlation_id=correlation_id, update_id=update.update_id):
+            migration = _migration(update)
+            if migration is not None:
+                self._on_migration(*migration)
+                self._complete(update.update_id)
+                return
             incoming = from_update(update)
             if incoming is None:
                 log.info("update.ignored")
@@ -120,7 +127,7 @@ class Bridge:
             return None
         route = self._router.resolve(incoming.chat_id, incoming.thread_id)
         if route is None:
-            known = self._router.knows_chat(incoming.chat_id)
+            known = self._router.knows_chat(incoming.chat_id) or incoming.chat_id in self._migrated
             log.warning(
                 "update.rejected", extra={"reason": "unroutable" if known else "unknown_chat"}
             )
@@ -131,6 +138,19 @@ class Bridge:
             log.warning("update.rejected", extra={"reason": "unknown_user"})
             return None
         return route
+
+    def _on_migration(self, old_chat_id: int, new_chat_id: int) -> None:
+        ids = {"old_chat_id": old_chat_id, "new_chat_id": new_chat_id}
+        if self._router.knows_chat(new_chat_id):
+            log.info("chat.migrated", extra=ids)
+            return
+        if self._router.knows_chat(old_chat_id):
+            self._migrated.add(new_chat_id)
+        # Never leave here: the new supergroup is the operator's own group under a new id.
+        log.warning(
+            "chat.migrated",
+            extra={**ids, "action": "set chat_id to new_chat_id in groups.yaml and restart"},
+        )
 
     def _queue_for(self, key: tuple[int, int | None]) -> asyncio.Queue[_Job]:
         queue = self._queues.get(key)
@@ -234,3 +254,15 @@ class Bridge:
         await asyncio.gather(*self._workers.values(), return_exceptions=True)
         log.info("bridge.drained", extra={"complete": drained})
         return drained
+
+
+def _migration(update: Update) -> tuple[int, int] | None:
+    """(old, new) chat ids when a group was upgraded to a supergroup, else None."""
+    msg = update.message
+    if msg is None:
+        return None
+    if msg.migrate_to_chat_id is not None:
+        return msg.chat.id, msg.migrate_to_chat_id
+    if msg.migrate_from_chat_id is not None:
+        return msg.migrate_from_chat_id, msg.chat.id
+    return None

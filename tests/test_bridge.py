@@ -163,6 +163,61 @@ async def test_unroutable_topic_in_known_chat_does_not_leave(
     assert env.model.calls == []
 
 
+NEW_SUPERGROUP = -1009
+
+
+def _from_group(update_id: int) -> Update:
+    service = {"migrate_from_chat_id": GROUP_A}
+    return make_update(update_id, chat_id=NEW_SUPERGROUP, text=None, service=service)
+
+
+async def test_group_to_supergroup_migration_never_leaves(
+    tmp_path: Path, core_repo: CoreRepository, caplog: pytest.LogCaptureFixture
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "model")])
+    await env.feed(
+        make_update(
+            1, chat_type="group", text=None, service={"migrate_to_chat_id": NEW_SUPERGROUP}
+        ),
+        _from_group(2),
+        make_update(3, chat_id=NEW_SUPERGROUP, text="after"),
+    )
+    assert env.tg.left == []
+    assert env.tg.sent == []
+    assert env.model.calls == []
+    migrated = [r for r in caplog.records if r.getMessage() == "chat.migrated"]
+    assert len(migrated) == 2
+    assert all(r.levelno == logging.WARNING for r in migrated)
+    assert {(r.old_chat_id, r.new_chat_id) for r in migrated} == {  # type: ignore[attr-defined]
+        (GROUP_A, NEW_SUPERGROUP)
+    }
+    assert "groups.yaml" in migrated[0].action  # type: ignore[attr-defined]
+    assert all(core_repo.is_processed(i) for i in (1, 2, 3))
+
+
+async def test_migrated_supergroup_routes_once_configured(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", NEW_SUPERGROUP, "model")])
+    await env.feed(
+        _from_group(1),
+        make_update(2, chat_id=NEW_SUPERGROUP, text="after"),
+    )
+    assert env.tg.left == []
+    assert env.tg.texts() == ["model:after"]
+
+
+async def test_migration_of_unknown_group_is_not_adopted(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A)])
+    await env.feed(
+        make_update(1, chat_id=-77, text=None, service={"migrate_from_chat_id": -76}),
+        make_update(2, chat_id=-77, text="hi"),
+    )
+    assert env.tg.left == [-77]  # left on the ordinary message, not on the migration
+
+
 @pytest.mark.parametrize(("admins", "expected"), [([], []), ([ALICE], ["model:hi"])])
 async def test_private_chat_requires_admin(
     tmp_path: Path, core_repo: CoreRepository, admins: list[int], expected: list[str]

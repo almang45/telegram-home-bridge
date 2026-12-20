@@ -34,6 +34,7 @@ def make_update(
     edited: bool = False,
     new_member: int | None = None,
     date: int | None = None,
+    service: dict[str, Any] | None = None,
 ) -> Update:
     message: dict[str, Any] = {
         "message_id": update_id * 10,
@@ -53,6 +54,7 @@ def make_update(
         ]
     if new_member is not None:
         message["new_chat_members"] = [{"id": new_member, "is_bot": True, "first_name": "bot"}]
+    message.update(service or {})
     key = "edited_message" if edited else "message"
     return Update.de_json({"update_id": update_id, key: message}, None)
 
