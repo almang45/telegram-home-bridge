@@ -267,3 +267,12 @@ def test_worst_case_budget_is_the_hard_call_timeout() -> None:
     # 3 attempts x 60 s + 20 s start-up/backoff, then SIGKILL and reap.
     assert CALL_TIMEOUT_S == 200
     assert WORST_CASE_S == 205
+
+
+async def test_no_group_kill_after_a_normal_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kills: list[int] = []
+    monkeypatch.setattr(model_mod, "_kill_group", lambda proc: kills.append(proc.pid))
+    await _complete(fake_cli(tmp_path, result({"name": "rice", "kcal": 1})))
+    assert kills == []

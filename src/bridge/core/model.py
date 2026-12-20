@@ -223,8 +223,8 @@ class ClaudeCliModelClient:
         except TimeoutError:
             raise ModelTimeoutError(f"claude CLI exceeded {CALL_TIMEOUT_S:.0f} s") from None
         finally:
-            _kill_group(proc)
             if proc.returncode is None:
+                _kill_group(proc)
                 await proc.wait()
         return exit_code, _parse(stdout)
 
@@ -254,7 +254,7 @@ def _kill_group(proc: asyncio.subprocess.Process) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
-        # Normal exit: the group is already empty.
+        # The CLI exited between the returncode check and the kill.
         return
 
 
