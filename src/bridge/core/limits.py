@@ -8,12 +8,15 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel
 
 from bridge.core.config import Group
-from bridge.core.model import Image, ModelClient, ModelError
+from bridge.core.model import Image, ModelClient
 from bridge.storage.core_repo import CoreRepository
 
 
-class DailyLimitError(ModelError):
-    """The group used its model calls for today; resets at local midnight."""
+class DailyLimitError(Exception):
+    """The group used its model calls for today; resets at local midnight.
+
+    Not a ModelError on purpose: a handler catching ModelError must not swallow the cap.
+    """
 
     def __init__(self, day: str, cap: int) -> None:
         super().__init__(f"daily model call cap {cap} reached for {day}")

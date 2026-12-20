@@ -264,6 +264,16 @@ async def test_daily_cap_replies_once_and_stops_model_calls(
     assert env.tg.texts() == ["model:m1", bridge_mod.DAILY_TEXT]
 
 
+async def test_daily_cap_is_not_swallowed_by_model_error_handling(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(
+        tmp_path, core_repo, [group("a", GROUP_A, "careful")], limits={"daily_model_calls": 1}
+    )
+    await env.feed(make_update(1, text="m1"), make_update(2, text="m2"))
+    assert env.tg.texts() == ["model:m1", bridge_mod.DAILY_TEXT]
+
+
 # --- idempotency (#9) and shutdown (#14) ---
 
 

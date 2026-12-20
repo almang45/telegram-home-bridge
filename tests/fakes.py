@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from telegram import Update
 
 from bridge.core.config import AppConfig, load_config
-from bridge.core.model import Image
+from bridge.core.model import Image, ModelError
 from bridge.core.updates import Incoming, Reply
 from bridge.handlers.base import HandlerDeps, ScheduledJob
 from bridge.handlers.echo import EchoHandler
@@ -141,6 +141,16 @@ class ModelHandler(EchoHandler):
         return [Reply(answer.text)]
 
 
+class CarefulHandler(ModelHandler):
+    """Falls back on any model failure, like a real handler degrading gracefully."""
+
+    async def handle_message(self, message: Incoming) -> Sequence[Reply]:
+        try:
+            return await super().handle_message(message)
+        except ModelError:
+            return [Reply("fallback")]
+
+
 class BoomHandler(EchoHandler):
     async def handle_message(self, message: Incoming) -> Sequence[Reply]:
         raise RuntimeError("handler bug")
@@ -171,6 +181,7 @@ class GateHandler(EchoHandler):
 REGISTRY = {
     "echo": EchoHandler,
     "model": ModelHandler,
+    "careful": CarefulHandler,
     "boom": BoomHandler,
     "gate": GateHandler,
 }
