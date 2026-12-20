@@ -87,10 +87,10 @@ async def test_network_errors_back_off_and_recover(
 ) -> None:
     delays: list[float] = []
 
-    async def no_sleep(delay: float, stop: asyncio.Event) -> None:
+    async def no_sleep(delay: float) -> None:
         delays.append(delay)
 
-    monkeypatch.setattr(poller_mod, "_sleep_unless_stopped", no_sleep)
+    monkeypatch.setattr(poller_mod, "_pause", no_sleep)
     tg = FakeTelegram([make_update(1, text="after")])
     tg.errors = [NetworkError("down"), TimedOut(), RetryAfter(7)]
     poller, bridge = _poller(tmp_path, core_repo, tg, [group("a", GROUP_A)])
@@ -169,11 +169,23 @@ async def test_heartbeat_failure_is_logged(
     assert any(r.getMessage() == "heartbeat.write_failed" for r in caplog.records)
 
 
-async def test_sleep_returns_early_on_stop() -> None:
+async def test_flood_wait_keeps_heartbeat_fresh_and_stops_early(
+    tmp_path: Path, core_repo: CoreRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(poller_mod, "HEARTBEAT_EVERY_S", 0.01)
+    tg = FakeTelegram()
+    tg.errors = [RetryAfter(timedelta(hours=1))]  # far beyond the 90 s heartbeat threshold
+    poller, _ = _poller(tmp_path, core_repo, tg, [group("a", GROUP_A)])
+    hb = tmp_path / "hb"
     stop = asyncio.Event()
+    task = asyncio.create_task(poller.run(stop))
+    await asyncio.sleep(0.05)
+    first = hb.stat().st_mtime_ns
+    await asyncio.sleep(0.05)
+    assert hb.stat().st_mtime_ns > first
+    assert tg.offsets == [None]  # still waiting out the flood wait
     stop.set()
-    await asyncio.wait_for(poller_mod._sleep_unless_stopped(30, stop), timeout=1)
-    await poller_mod._sleep_unless_stopped(0.001, asyncio.Event())
+    await asyncio.wait_for(task, timeout=1)
 
 
 def test_backoff_is_capped_with_jitter() -> None:

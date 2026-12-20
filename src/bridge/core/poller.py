@@ -80,7 +80,8 @@ class Poller:
                         self._bridge.receive(updates, updates[-1].update_id + 1), stop
                     )
             if delay:
-                await _sleep_unless_stopped(delay, stop)
+                # Beats while waiting: a flood wait can outlast the healthcheck threshold.
+                await self._beating(_pause(delay), stop)
         log.info("poller.stopped")
 
     async def _beating[T](self, coro: Coroutine[Any, Any, T], stop: asyncio.Event) -> T | None:
@@ -113,8 +114,5 @@ class Poller:
             log.error("heartbeat.write_failed", extra={"error": exc.strerror})
 
 
-async def _sleep_unless_stopped(delay: float, stop: asyncio.Event) -> None:
-    try:
-        await asyncio.wait_for(stop.wait(), timeout=delay)
-    except TimeoutError:
-        return
+async def _pause(delay: float) -> None:
+    await asyncio.sleep(delay)
