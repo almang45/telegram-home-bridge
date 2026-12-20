@@ -104,8 +104,8 @@ async def test_every_off_topic_scenario_gets_the_same_fixed_reply(tmp_path: Path
     )
     assert {t for r in replies for t in texts(r)} == {render.OUT_OF_SCOPE_TEXT}
     # Nothing is logged as a meal.
-    assert handler._repo.meal_by_source(20) is None
-    assert handler._repo.meal_by_source(30) is None
+    assert handler._repo.meal_by_source(GROUP_A, 20) is None
+    assert handler._repo.meal_by_source(GROUP_A, 30) is None
     # The caption reached the model only as data inside its tag.
     caption_call = model.calls[1]
     assert f"<user_text>\n{HOSTILE[0]}\n</user_text>" in caption_call.prompt
@@ -310,9 +310,9 @@ async def test_history_is_isolated_per_chat(tmp_path: Path) -> None:
     assert model.calls[1].prompt == build_prompt("soto 1 mangkuk", 0)
     assert "rendang" not in model.calls[1].prompt
     assert "rendang" not in texts(reply)[0]
-    assert a._repo.meal_by_source(10) is not None
-    assert b._repo.meal_by_source(10) is None
-    assert b._repo.meal_by_source(20) is not None
-    assert a._repo.meal_by_source(20) is None
+    assert a._repo.meal_by_source(GROUP_A, 10) is not None
+    assert b._repo.meal_by_source(GROUP_A, 10) is None
+    assert b._repo.meal_by_source(GROUP_B, 20) is not None
+    assert a._repo.meal_by_source(GROUP_B, 20) is None
     # Today's total in chat B ignores the same user's meal in chat A.
     assert texts(reply)[0].endswith("Hari ini: 520 / 2.000 kkal (sisa 1.480 kkal)")

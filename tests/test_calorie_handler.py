@@ -152,7 +152,7 @@ async def test_photo_becomes_pending_meal_with_rendered_reply(make_env: Callable
         "Hari ini: 610 / 2.000 kkal (sisa 1.390 kkal)",
     ]
     assert [b.label for b in reply.buttons] == ["Simpan", "Koreksi", "Batal"]
-    meal = env.repo.meal_by_source(10)
+    meal = env.repo.meal_by_source(GROUP_A, 10)
     assert meal is not None
     assert (meal.status, meal.photo_file_id, len(meal.items)) == ("pending", "mid1", 2)
     assert reply.buttons[0].data == f"cal:s:{meal.id}"
@@ -187,7 +187,7 @@ async def test_button_from_another_user_is_rejected(make_env: Callable[..., Env]
     reply = only_reply(await env.handler.handle_message(photo(1, user_id=ALICE)))
     out = await env.handler.handle_callback(press(2, reply.buttons[0].data, user_id=BOB))
     assert out == [Notice(render.NOT_OWNER_TEXT)]
-    meal = env.repo.meal_by_source(10)
+    meal = env.repo.meal_by_source(GROUP_A, 10)
     assert meal is not None
     assert meal.status == "pending"
 
@@ -201,7 +201,7 @@ async def test_save_confirms_and_edits_away_the_buttons(make_env: Callable[..., 
     assert isinstance(edit, Edit)
     assert edit.message_id == 500
     assert edit.text.startswith(render.SAVED_HEADER + "\n• nasi goreng")
-    meal = env.repo.meal_by_source(10)
+    meal = env.repo.meal_by_source(GROUP_A, 10)
     assert meal is not None
     assert meal.status == "confirmed"
     # A second press (a stale client) changes nothing and refreshes the message again.
@@ -226,7 +226,7 @@ async def test_correct_and_cancel_soft_delete(
     first = only_reply(await env.handler.handle_message(photo(1)))
     out = await env.handler.handle_callback(press(2, first.buttons[button].data))
     assert out == [Notice(notice), Edit(500, text)]
-    meal = env.repo.meal_by_source(10)
+    meal = env.repo.meal_by_source(GROUP_A, 10)
     assert meal is not None
     assert meal.status == "deleted"
     second = only_reply(await env.handler.handle_message(photo(3)))
@@ -272,7 +272,7 @@ async def test_low_confidence_asks_and_stores_nothing(make_env: Callable[..., En
     env = make_env(meal_payload(confidence=0.2, clarifying_question="portion_size"))
     reply = only_reply(await env.handler.handle_message(photo(1)))
     assert reply == Reply(render.CLARIFY_TEXT[ClarifyTopic.PORTION_SIZE], 10)
-    assert env.repo.meal_by_source(10) is None
+    assert env.repo.meal_by_source(GROUP_A, 10) is None
 
 
 async def test_confidence_threshold_is_configurable(make_env: Callable[..., Env]) -> None:
@@ -365,7 +365,7 @@ async def test_text_meal_gives_items_with_grams_and_kcal(make_env: Callable[...,
     assert lines[1:3] == ["• nasi goreng — 300 g — 520 kkal", "• telur ceplok — 50 g — 90 kkal"]
     assert "- 1 piring nasi goreng = 300 g" in lines
     assert [b.label for b in reply.buttons] == ["Simpan", "Koreksi", "Batal"]
-    meal = env.repo.meal_by_source(10)
+    meal = env.repo.meal_by_source(GROUP_A, 10)
     assert meal is not None
     assert (len(meal.items), meal.photo_file_id, meal.status) == (2, None, "pending")
 
@@ -449,7 +449,7 @@ async def test_bridge_flow_with_album_and_buttons(
     assert (chat, message_id) == (GROUP_A, sent_id)
     assert text.startswith(render.SAVED_HEADER)
     repo = CalorieRepository.open(tmp_path / "cal.db")
-    meal = repo.meal_by_source(10)
+    meal = repo.meal_by_source(GROUP_A, 10)
     assert meal is not None
     assert (meal.status, meal.bot_message_id) == ("confirmed", sent_id)
     await bridge.drain(1)

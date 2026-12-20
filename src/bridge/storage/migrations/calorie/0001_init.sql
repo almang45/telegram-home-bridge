@@ -9,6 +9,8 @@ CREATE TABLE users (
 CREATE TABLE meals (
     id INTEGER PRIMARY KEY,
     telegram_id INTEGER NOT NULL REFERENCES users (telegram_id),
+    -- Telegram message ids are unique per chat only, and a supergroup migration changes the chat.
+    chat_id INTEGER NOT NULL,
     eaten_at TEXT NOT NULL,
     items TEXT NOT NULL CHECK (json_valid(items)),
     -- Kept with the meal so a reply can be rendered again without another model call.
@@ -19,10 +21,11 @@ CREATE TABLE meals (
     fat_g REAL NOT NULL CHECK (fat_g >= 0),
     confidence REAL NOT NULL CHECK (confidence BETWEEN 0 AND 1),
     photo_file_id TEXT,
-    source_message_id INTEGER NOT NULL UNIQUE,
+    source_message_id INTEGER NOT NULL,
     bot_message_id INTEGER,
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'deleted')),
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    UNIQUE (chat_id, source_message_id)
 );
 
 CREATE INDEX meals_user_eaten_at ON meals (telegram_id, eaten_at);

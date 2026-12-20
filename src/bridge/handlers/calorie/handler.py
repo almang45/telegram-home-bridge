@@ -54,7 +54,7 @@ class CalorieHandler:
     async def handle_message(self, message: Incoming) -> Sequence[Outgoing]:
         if message.user_id is None or message.message_id is None:
             return []
-        has_media = bool(message.photos) or message.document is not None
+        has_media = bool(message.photos) or bool(message.documents)
         text = (message.text or "").strip()
         if not has_media and not text:
             return []
@@ -67,7 +67,7 @@ class CalorieHandler:
             self._settings.daily_target_kcal,
             self._deps.group.tz,
         )
-        stored = self._repo.meal_by_source(message.message_id)
+        stored = self._repo.meal_by_source(message.chat_id, message.message_id)
         if stored is not None:
             # Replayed after a crash between saving and completing: reply without a second call.
             log.info("calorie.replayed", extra={"meal_id": stored.id})
@@ -107,11 +107,11 @@ class CalorieHandler:
             case Clarify(topic):
                 return Reply(render.CLARIFY_TEXT[topic], reply_to)
             case MealDraft():
-                meal = self._save(decision, message.sent_at, reply_to, user.telegram_id, file_id)
+                meal = self._save(decision, message, reply_to, user.telegram_id, file_id)
                 return self._meal_reply(meal, user, reply_to)
 
     async def _photos(self, message: Incoming) -> tuple[Sequence[Image], str | None]:
-        if not message.photos and message.document is None:
+        if not message.photos and not message.documents:
             return (), None
         photos = await fetch(self._deps.files, message, self._settings.photo_max_side_px)
         return photos.images, photos.file_id
@@ -119,7 +119,7 @@ class CalorieHandler:
     def _save(
         self,
         draft: MealDraft,
-        sent_at: datetime | None,
+        message: Incoming,
         source_message_id: int,
         telegram_id: int,
         file_id: str | None,
@@ -128,7 +128,8 @@ class CalorieHandler:
         return self._repo.add_meal(
             NewMeal(
                 telegram_id=telegram_id,
-                eaten_at=sent_at or now,
+                chat_id=message.chat_id,
+                eaten_at=message.sent_at or now,
                 items=draft.items,
                 assumptions=draft.assumptions,
                 total_kcal=draft.total_kcal,

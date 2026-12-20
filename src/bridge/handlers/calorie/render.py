@@ -20,7 +20,7 @@ PHOTO_TEXT: dict[RejectReason, str] = {
     "not_image": "File ini bukan gambar. Kirim foto makanan (JPEG, PNG atau WebP).",
     "too_large": "Gambarnya terlalu besar (maks. 10 MB). Kirim sebagai foto biasa, bukan file.",
     "unreadable": "Gambarnya tidak bisa dibaca. Coba kirim ulang sebagai foto.",
-    "download_failed": "Foto gagal diambil dari Telegram. Coba kirim ulang.",
+    "download_failed": "Foto gagal diambil atau diproses. Coba kirim ulang.",
 }
 
 CLARIFY_TEXT: dict[ClarifyTopic, str] = {
