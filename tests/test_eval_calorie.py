@@ -233,3 +233,15 @@ def test_make_eval_passes_a_model_only_when_set(extra: list[str], has_flag: bool
         env={k: v for k, v in os.environ.items() if k != "MODEL"},
     ).stdout
     assert ("--model" in dry) == has_flag
+
+
+def test_prompt_version_changes_with_the_prompt_template_and_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = eval_calorie.prompt_version()
+    monkeypatch.setattr(eval_calorie, "build_prompt", lambda text, n: f"v2 {text} {n}")
+    template = eval_calorie.prompt_version()
+    monkeypatch.undo()
+    monkeypatch.setattr(eval_calorie, "estimate_schema", lambda intents: eval_calorie.RefItem)
+    schema = eval_calorie.prompt_version()
+    assert len({base, template, schema}) == 3

@@ -45,4 +45,5 @@ MAPE of the meal total, and mean absolute error per matched item. Errors are sco
 estimate, so a low-confidence answer (outcome `Clarify`) still counts; a model error or
 `out_of_scope` has no estimate. Results go to
 `eval/<set>/results/<UTC time>-<model>-<prompt version>.json`, where the prompt version is the
-first 8 hex digits of the system prompt's SHA-256, so a prompt change shows up as a new version.
+first 8 hex digits of a SHA-256 over the system prompt, the user-prompt template and the
+estimate schema, so a change to any of them shows up as a new version.

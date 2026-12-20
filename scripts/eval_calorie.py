@@ -32,6 +32,7 @@ from bridge.handlers.calorie.estimate import (
     LOG_MEAL,
     SUPPORTED_INTENTS,
     SYSTEM_PROMPT,
+    build_prompt,
     decide,
     estimate,
     estimate_schema,
@@ -247,7 +248,11 @@ def table(results: Sequence[CaseResult], summary: Summary) -> str:
 
 
 def prompt_version() -> str:
-    return hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:8]
+    """Changes with anything the model is sent besides the case itself."""
+    template = "\n".join(build_prompt("{text}", n) for n in (0, 1))
+    schema = json.dumps(estimate_schema(SUPPORTED_INTENTS).model_json_schema(), sort_keys=True)
+    parts = (SYSTEM_PROMPT, template, schema)
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:8]
 
 
 def write_results(
