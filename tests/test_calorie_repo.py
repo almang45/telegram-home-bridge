@@ -9,6 +9,7 @@ import pytest
 from bridge.storage.calorie_repo import (
     CALORIE_MIGRATIONS,
     CalorieRepository,
+    Correction,
     DuplicateMealError,
     Meal,
     MealItem,
@@ -263,11 +264,45 @@ def test_v020_database_upgrades_with_its_rows(tmp_path: Path) -> None:
     assert (old.status, old.total_kcal, old.items[0].name) == ("confirmed", 300, "soto")
     assert repo.meal_by_bot_message(-5, 900) == old
     assert repo.day_total_kcal(1, date(2026, 12, 20), WIB) == 300
-    # New tables work on the upgraded file, and old meals can feed them.
+    # New tables and columns work on the upgraded file, and old meals can use them.
     assert repo.save_preset(1, "soto", old, NOW) is False
     assert [p.name for p in repo.presets(1)] == ["soto"]
+    assert repo.history(old.id) == []
+    fix = Correction(old.items, (), 200, 15, 20, 12, 0.9, by_message_id=11)
+    assert (fixed := repo.correct_meal(old.id, fix, NOW)) is not None
+    assert fixed.total_kcal == 200
+    assert [e["total_kcal"] for e in repo.history(old.id)] == [300]
+    assert not repo.recap_sent(date(2026, 12, 20))
+    repo.mark_recap_sent(date(2026, 12, 20), NOW)
+    repo.mark_recap_sent(date(2026, 12, 20), NOW)  # idempotent
+    assert repo.recap_sent(date(2026, 12, 20))
+    assert [u.telegram_id for u in repo.users()] == [1]
     assert repo.meal_undone_by(-5, 12) is None
     assert repo.undo_meal(old, 12)
     assert (undone := repo.meal_undone_by(-5, 12)) is not None
     assert (undone.id, undone.status) == (old.id, "deleted")
     repo.close()
+
+
+def test_correction_keeps_old_values_and_skips_deleted_meals(repo: CalorieRepository) -> None:
+    stored = repo.add_meal(meal(1, NOW, 500), NOW)
+    fix = Correction(stored.items, ("a",), 250, 5, 30, 10, 0.9, by_message_id=42)
+    fixed = repo.correct_meal(stored.id, fix, NOW)
+    assert fixed is not None
+    assert (fixed.id, fixed.total_kcal, fixed.status, fixed.assumptions) == (
+        stored.id,
+        250,
+        "confirmed",
+        ("a",),
+    )
+    [entry] = repo.history(stored.id)
+    assert (entry["total_kcal"], entry["by_message_id"]) == (500, 42)
+    assert repo.corrected_by(stored.id, 42)
+    assert not repo.corrected_by(stored.id, 43)
+    other = repo.add_meal(meal(2, NOW), NOW)
+    assert repo.set_status(other.id, "deleted", expected="pending")
+    assert repo.correct_meal(other.id, fix, NOW) is None
+    assert repo.correct_meal(9999, fix, NOW) is None
+    assert repo.history(other.id) == []
+    with pytest.raises(LookupError):
+        repo.history(9999)

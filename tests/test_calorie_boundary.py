@@ -125,9 +125,12 @@ _LINE_PATTERNS = [
     re.compile(r"^- [^\n]{1,120}$"),
     re.compile(rf"^Hari ini: {_NUM} / {_NUM} kkal \((sisa|lebih) {_NUM} kkal\)$"),
 ]
-_HEADERS = {render.SAVED_HEADER, render.AUTO_SAVED_HEADER, render.preset_header("pagi")} | {
-    render.pending_header(m) for m in (30,)
-}
+_HEADERS = {
+    render.SAVED_HEADER,
+    render.AUTO_SAVED_HEADER,
+    render.CORRECTED_HEADER,
+    render.preset_header("pagi"),
+} | {render.pending_header(m) for m in (30,)}
 _FIXED = {
     render.OUT_OF_SCOPE_TEXT,
     render.ESTIMATE_FAILED_TEXT,
@@ -138,7 +141,9 @@ _FIXED = {
     render.CANCELLED_NOTICE,
     render.CORRECT_NOTICE,
     render.CANCELLED_TEXT,
-    render.CORRECT_TEXT,
+    render.CORRECTED_TEXT,
+    render.NOT_OWNER_CORRECT_TEXT,
+    render.CORRECT_CLARIFY_TEXT,
     *render.PHOTO_TEXT.values(),
     *render.CLARIFY_TEXT.values(),
     render.UNDO_NOTHING_TEXT,
@@ -238,6 +243,7 @@ _TEMPLATES = frozenset(
         "preset_missing_text",
         "preset_deleted_text",
         "presets_text",
+        "recap_text",
     }
 )
 
@@ -439,3 +445,22 @@ async def test_command_output_is_rendered_by_code(tmp_path: Path) -> None:
         for line in o.text.split("\n"):
             assert line.isprintable(), line
             assert any(p.match(line) for p in _COMMAND_LINES), line
+
+
+async def test_correction_output_carries_no_free_model_text(tmp_path: Path) -> None:
+    rng = random.Random(21)
+    payloads = [meal_payload(item("nasi"))] + [hostile_payload(rng) for _ in range(60)]
+    model = ScriptedModel(*payloads)
+    handler, _ = make_handler(tmp_path, model)
+    [first] = await handler.handle_message(incoming(1, text="nasi 1 piring"))
+    assert isinstance(first, Reply)
+    assert first.on_sent is not None
+    first.on_sent(900)
+    outputs: list[Outgoing] = []
+    for n in range(2, 62):
+        body = rng.choice(HOSTILE)
+        outputs += await handler.handle_message(incoming(n, text=body, reply_to=900))
+    assert len(model.calls) == 61
+    for o in outputs:
+        assert_rendered_by_code(o.text)
+    assert any(isinstance(o, Edit) for o in outputs)

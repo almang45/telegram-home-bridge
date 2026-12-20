@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from telegram import Update
-from telegram.error import BadRequest, TelegramError
+from telegram.error import BadRequest, Forbidden, TelegramError
 
 from bridge.core.config import AppConfig
 from bridge.core.limits import DailyLimitError, Throttle, UserRateLimiter
@@ -136,6 +136,8 @@ class Bridge:
         self._rate = UserRateLimiter(limits.user_burst, limits.user_per_minute, clock)
         self._rate_notice = Throttle()
         self._daily_notice = Throttle()
+        self._clock = clock
+        self._forbidden_logged = Throttle()
         # Supergroups migrated from a configured group: never left, never routed until configured.
         self._migrated = repo.migrated_chats()
         self._queues: dict[tuple[int, int | None], asyncio.Queue[_Job]] = {}
@@ -412,6 +414,11 @@ class Bridge:
             except BadRequest as exc:
                 # A refresh that changes nothing (a repeated press) is not a lost reply.
                 if "message is not modified" not in str(exc).lower():
+                    log.error("reply.failed", extra={"error": type(exc).__name__})
+            except Forbidden as exc:
+                # The bot was removed: a job retrying every minute must not flood the log.
+                day = int(self._clock() // 86400)
+                if self._forbidden_logged.first_rejection((chat_id, day), allowed=False):
                     log.error("reply.failed", extra={"error": type(exc).__name__})
             except TelegramError as exc:
                 # shortcut: no resend; add an outbox with retry if lost replies show up in logs.

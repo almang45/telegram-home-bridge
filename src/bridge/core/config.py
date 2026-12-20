@@ -73,6 +73,9 @@ class CalorieSettings(BaseModel):
     min_confidence: float = Field(default=0.5, ge=0, le=1)
     # Pending meals nobody pressed a button on are confirmed after this many minutes.
     auto_confirm_after_min: int = Field(default=30, ge=1, le=1440)
+    # Daily recap time (HH:MM, group tz); null turns it off. Quoted in YAML: unquoted 21:00 is
+    # read as the integer 1260 and rejected.
+    recap_at: Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] | None = "21:00"
 
 
 class Group(BaseModel):

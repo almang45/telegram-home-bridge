@@ -61,6 +61,21 @@ class Meal(NewMeal):
 
 
 @dataclass(frozen=True)
+class Correction:
+    """New values for a meal; the replaced ones go to its history."""
+
+    items: tuple[MealItem, ...]
+    assumptions: tuple[str, ...]
+    total_kcal: float
+    protein_g: float
+    carbs_g: float
+    fat_g: float
+    confidence: float
+    # The user's correction message, so a replay of it is recognised.
+    by_message_id: int
+
+
+@dataclass(frozen=True)
 class Preset:
     name: str
     items: tuple[MealItem, ...]
@@ -108,6 +123,25 @@ class CalorieRepository:
         if user is None:
             raise RuntimeError("user row missing after insert")
         return user
+
+    def users(self) -> list[User]:
+        rows = self._conn.execute(
+            "SELECT telegram_id, name, daily_target_kcal, tz FROM users ORDER BY telegram_id"
+        )
+        return [User(int(r[0]), r[1], int(r[2]), str(r[3])) for r in rows]
+
+    def recap_sent(self, day: date) -> bool:
+        row = self._conn.execute("SELECT 1 FROM recaps WHERE day = ?", (day.isoformat(),))
+        return row.fetchone() is not None
+
+    def any_recap_sent(self) -> bool:
+        return self._conn.execute("SELECT 1 FROM recaps LIMIT 1").fetchone() is not None
+
+    def mark_recap_sent(self, day: date, now: datetime) -> None:
+        self._conn.execute(
+            "INSERT OR IGNORE INTO recaps (day, sent_at) VALUES (?, ?)",
+            (day.isoformat(), _utc(now)),
+        )
 
     def user(self, telegram_id: int) -> User | None:
         row = self._conn.execute(
@@ -192,6 +226,56 @@ class CalorieRepository:
             f"{_SELECT} WHERE chat_id = ? AND undone_by_message_id = ?", (chat_id, message_id)
         ).fetchone()
         return None if row is None else _meal(row)
+
+    def correct_meal(self, meal_id: int, fix: Correction, now: datetime) -> Meal | None:
+        """Apply a correction and save the meal; None when it was deleted meanwhile."""
+        old = self.meal(meal_id)
+        if old is None or old.status == "deleted":
+            return None
+        entry = {
+            "corrected_at": _utc(now),
+            "by_message_id": fix.by_message_id,
+            "items": [asdict(i) for i in old.items],
+            "assumptions": list(old.assumptions),
+            "total_kcal": old.total_kcal,
+            "protein_g": old.protein_g,
+            "carbs_g": old.carbs_g,
+            "fat_g": old.fat_g,
+            "confidence": old.confidence,
+        }
+        cur = self._conn.execute(
+            "UPDATE meals SET items = ?, assumptions = ?, total_kcal = ?, protein_g = ?,"
+            " carbs_g = ?, fat_g = ?, confidence = ?, status = 'confirmed',"
+            " history = json_insert(history, '$[#]', json(?)) WHERE id = ? AND status != 'deleted'",
+            (
+                _items_json(fix.items),
+                json.dumps(list(fix.assumptions), ensure_ascii=False),
+                fix.total_kcal,
+                fix.protein_g,
+                fix.carbs_g,
+                fix.fat_g,
+                fix.confidence,
+                json.dumps(entry, ensure_ascii=False),
+                meal_id,
+            ),
+        )
+        return self.meal(meal_id) if cur.rowcount == 1 else None
+
+    def corrected_by(self, meal_id: int, message_id: int) -> bool:
+        """Whether the message already corrected the meal (a replay after a crash)."""
+        row = self._conn.execute(
+            "SELECT 1 FROM meals, json_each(meals.history) WHERE meals.id = ?"
+            " AND json_extract(json_each.value, '$.by_message_id') = ?",
+            (meal_id, message_id),
+        ).fetchone()
+        return row is not None
+
+    def history(self, meal_id: int) -> list[dict[str, Any]]:
+        row = self._conn.execute("SELECT history FROM meals WHERE id = ?", (meal_id,)).fetchone()
+        if row is None:
+            raise LookupError("meal not found")
+        entries: list[dict[str, Any]] = json.loads(row[0])
+        return entries
 
     def set_bot_message(self, meal_id: int, bot_message_id: int) -> None:
         self._conn.execute(

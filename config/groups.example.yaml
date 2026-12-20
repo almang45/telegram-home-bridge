@@ -25,6 +25,7 @@ groups:
       auto_confirm_after_min: 30   # pending meals are saved after this long
       min_confidence: 0.5          # below this the bot asks instead of logging
       photo_max_side_px: 1568      # long side of photos sent to the model
+      recap_at: "21:00"            # daily recap in the group's tz, quoted; null turns it off
   - name: pantry-topic
     chat_id: -1000000000002
     thread_id: 42                  # optional: route one forum topic
