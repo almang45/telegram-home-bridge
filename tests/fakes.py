@@ -1,0 +1,186 @@
+"""In-memory stand-ins for Telegram and the model, so tests never touch the network."""
+
+import asyncio
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel
+from telegram import Update
+
+from bridge.core.config import AppConfig, load_config
+from bridge.core.model import Image
+from bridge.core.updates import Incoming, Reply
+from bridge.handlers.base import HandlerDeps, ScheduledJob
+from bridge.handlers.echo import EchoHandler
+
+GROUP_A = -1001
+GROUP_B = -1002
+ALICE = 11
+BOB = 22
+
+
+def make_update(
+    update_id: int,
+    *,
+    chat_id: int = GROUP_A,
+    user_id: int = ALICE,
+    text: str | None = "hi",
+    chat_type: str = "supergroup",
+    thread_id: int | None = None,
+    photo: bool = False,
+    edited: bool = False,
+    new_member: int | None = None,
+) -> Update:
+    message: dict[str, Any] = {
+        "message_id": update_id * 10,
+        "date": 1_700_000_000,
+        "chat": {"id": chat_id, "type": chat_type},
+        "from": {"id": user_id, "is_bot": False, "first_name": "u"},
+    }
+    if text is not None:
+        message["text"] = text
+    if thread_id is not None:
+        message.update(message_thread_id=thread_id, is_topic_message=True)
+    if photo:
+        message["photo"] = [
+            {"file_id": f"small{update_id}", "file_unique_id": "s", "width": 1, "height": 1},
+            {"file_id": f"big{update_id}", "file_unique_id": "b", "width": 9, "height": 9},
+        ]
+    if new_member is not None:
+        message["new_chat_members"] = [{"id": new_member, "is_bot": True, "first_name": "bot"}]
+    key = "edited_message" if edited else "message"
+    return Update.de_json({"update_id": update_id, key: message}, None)
+
+
+def callback_update(update_id: int, *, chat_id: int = GROUP_A, user_id: int = ALICE) -> Update:
+    message = {
+        "message_id": 1,
+        "date": 1_700_000_000,
+        "chat": {"id": chat_id, "type": "supergroup"},
+    }
+    return Update.de_json(
+        {
+            "update_id": update_id,
+            "callback_query": {
+                "id": f"cb{update_id}",
+                "from": {"id": user_id, "is_bot": False, "first_name": "u"},
+                "chat_instance": "ci",
+                "data": "yes",
+                "message": message,
+            },
+        },
+        None,
+    )
+
+
+class FakeTelegram:
+    """Behaves like the Bot API's update queue: updates stay until an offset confirms them."""
+
+    def __init__(self, server: Sequence[Update] = ()) -> None:
+        self.server = list(server)
+        self.offsets: list[int | None] = []
+        self.errors: list[BaseException] = []
+        self.sent: list[tuple[int, int | None, str]] = []
+        self.left: list[int] = []
+        self.answered: list[str] = []
+        self.block = False
+
+    async def get_updates(self, offset: int | None, timeout: int) -> Sequence[Update]:
+        self.offsets.append(offset)
+        if self.errors:
+            raise self.errors.pop(0)
+        if offset is not None:
+            self.server = [u for u in self.server if u.update_id >= offset]
+        if self.block:
+            await asyncio.Event().wait()
+        if not self.server:
+            await asyncio.sleep(0.005)
+        return tuple(self.server)
+
+    async def send(self, chat_id: int, thread_id: int | None, reply: Reply) -> None:
+        self.sent.append((chat_id, thread_id, reply.text))
+
+    async def leave_chat(self, chat_id: int) -> None:
+        self.left.append(chat_id)
+
+    async def answer_callback(self, callback_id: str) -> None:
+        self.answered.append(callback_id)
+
+    def texts(self, chat_id: int | None = None) -> list[str]:
+        return [t for c, _, t in self.sent if chat_id is None or c == chat_id]
+
+
+class Answer(BaseModel):
+    text: str
+
+
+class FakeModelClient:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def complete[T: BaseModel](
+        self,
+        schema: type[T],
+        *,
+        model: str,
+        system: str,
+        prompt: str,
+        images: Sequence[Image] = (),
+    ) -> T:
+        self.calls.append(prompt)
+        return schema.model_validate({"text": f"model:{prompt}"})
+
+
+class ModelHandler(EchoHandler):
+    async def handle_message(self, message: Incoming) -> Sequence[Reply]:
+        answer = await self._deps.model.complete(
+            Answer, model="m", system="s", prompt=message.text or ""
+        )
+        return [Reply(answer.text)]
+
+
+class BoomHandler(EchoHandler):
+    async def handle_message(self, message: Incoming) -> Sequence[Reply]:
+        raise RuntimeError("handler bug")
+
+
+class GateHandler(EchoHandler):
+    """Blocks each message until released, recording the order handling started."""
+
+    def __init__(self, deps: HandlerDeps) -> None:
+        super().__init__(deps)
+        self.started: list[str | None] = []
+        self.release = asyncio.Event()
+        self.delays: dict[str, float] = {}
+
+    async def handle_message(self, message: Incoming) -> Sequence[Reply]:
+        self.started.append(message.text)
+        delay = self.delays.get(message.text or "")
+        if delay is not None:
+            await asyncio.sleep(delay)
+        else:
+            await self.release.wait()
+        return await super().handle_message(message)
+
+    def scheduled_jobs(self) -> Sequence[ScheduledJob]:
+        return ()
+
+
+REGISTRY = {
+    "echo": EchoHandler,
+    "model": ModelHandler,
+    "boom": BoomHandler,
+    "gate": GateHandler,
+}
+
+
+def make_config(tmp_path: Path, groups: list[dict[str, Any]], **top: Any) -> AppConfig:
+    path = tmp_path / "groups.yaml"
+    path.write_text(yaml.safe_dump({"groups": groups, **top}), encoding="utf-8")
+    return load_config(path, data_dir=tmp_path, handlers=REGISTRY.keys())
+
+
+def group(name: str, chat_id: int, handler: str = "echo", **extra: Any) -> dict[str, Any]:
+    return {"name": name, "chat_id": chat_id, "handler": handler, "allowed_users": [ALICE], **extra}
