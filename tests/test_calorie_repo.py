@@ -25,10 +25,23 @@ def repo(tmp_path: Path) -> Iterator[CalorieRepository]:
     r.close()
 
 
-def meal(source: int, eaten_at: datetime, kcal: float = 500, user: int = 1) -> NewMeal:
+def meal(
+    source: int, eaten_at: datetime, kcal: float = 500, user: int = 1, chat: int = -5
+) -> NewMeal:
     item = MealItem("nasi goreng", 300, kcal, 10, 60, 20)
     return NewMeal(
-        user, eaten_at, (item,), ("1 piring = 300 g",), kcal, 10, 60, 20, 0.8, "file-1", source
+        user,
+        chat,
+        eaten_at,
+        (item,),
+        ("1 piring = 300 g",),
+        kcal,
+        10,
+        60,
+        20,
+        0.8,
+        "file-1",
+        source,
     )
 
 
@@ -43,7 +56,7 @@ def test_meal_round_trips(repo: CalorieRepository) -> None:
     assert stored.items[0].name == "nasi goreng"
     assert stored.assumptions == ("1 piring = 300 g",)
     assert stored.eaten_at == NOW
-    assert repo.meal_by_source(10) == stored
+    assert repo.meal_by_source(-5, 10) == stored
     repo.set_bot_message(stored.id, 99)
     assert (m := repo.meal(stored.id)) is not None
     assert m.bot_message_id == 99
@@ -56,10 +69,19 @@ def test_duplicate_source_message_rejected_by_db(repo: CalorieRepository) -> Non
     # The constraint lives in the schema, not only in the repository.
     with pytest.raises(sqlite3.IntegrityError, match="source_message_id"):
         repo._conn.execute(
-            "INSERT INTO meals (telegram_id, eaten_at, items, total_kcal, protein_g, carbs_g,"
-            " fat_g, confidence, source_message_id, created_at)"
-            " VALUES (1, 'x', '[]', 1, 0, 0, 0, 0.5, 10, 'x')"
+            "INSERT INTO meals (telegram_id, chat_id, eaten_at, items, total_kcal, protein_g,"
+            " carbs_g, fat_g, confidence, source_message_id, created_at)"
+            " VALUES (1, -5, 'x', '[]', 1, 0, 0, 0, 0.5, 10, 'x')"
         )
+
+
+def test_same_message_id_in_another_chat_is_a_different_meal(repo: CalorieRepository) -> None:
+    # Message ids restart per chat, e.g. in the supergroup a group migrated to.
+    a = repo.add_meal(meal(10, NOW, chat=-5), NOW)
+    b = repo.add_meal(meal(10, NOW, chat=-7), NOW)
+    assert a.id != b.id
+    assert repo.meal_by_source(-7, 10) == b
+    assert repo.meal_by_source(-9, 10) is None
 
 
 def test_day_total_uses_user_time_zone_at_0030_wib(repo: CalorieRepository) -> None:

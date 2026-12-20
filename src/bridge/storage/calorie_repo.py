@@ -40,6 +40,7 @@ class MealItem:
 @dataclass(frozen=True)
 class NewMeal:
     telegram_id: int
+    chat_id: int
     eaten_at: datetime
     items: tuple[MealItem, ...]
     assumptions: tuple[str, ...]
@@ -100,11 +101,12 @@ class CalorieRepository:
     def add_meal(self, meal: NewMeal, now: datetime) -> Meal:
         try:
             cur = self._conn.execute(
-                "INSERT INTO meals (telegram_id, eaten_at, items, assumptions, total_kcal,"
+                "INSERT INTO meals (telegram_id, chat_id, eaten_at, items, assumptions, total_kcal,"
                 " protein_g, carbs_g, fat_g, confidence, photo_file_id, source_message_id,"
-                " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     meal.telegram_id,
+                    meal.chat_id,
                     _utc(meal.eaten_at),
                     json.dumps([asdict(i) for i in meal.items], ensure_ascii=False),
                     json.dumps(list(meal.assumptions), ensure_ascii=False),
@@ -119,7 +121,7 @@ class CalorieRepository:
                 ),
             )
         except sqlite3.IntegrityError as exc:
-            if "meals.source_message_id" in str(exc):
+            if "meals.chat_id, meals.source_message_id" in str(exc):
                 raise DuplicateMealError(meal.source_message_id) from exc
             raise
         stored = self.meal(cur.lastrowid) if cur.lastrowid is not None else None
@@ -131,9 +133,9 @@ class CalorieRepository:
         row = self._conn.execute(f"{_SELECT} WHERE id = ?", (meal_id,)).fetchone()
         return None if row is None else _meal(row)
 
-    def meal_by_source(self, source_message_id: int) -> Meal | None:
+    def meal_by_source(self, chat_id: int, source_message_id: int) -> Meal | None:
         row = self._conn.execute(
-            f"{_SELECT} WHERE source_message_id = ?", (source_message_id,)
+            f"{_SELECT} WHERE chat_id = ? AND source_message_id = ?", (chat_id, source_message_id)
         ).fetchone()
         return None if row is None else _meal(row)
 
@@ -172,7 +174,7 @@ class CalorieRepository:
 
 
 _SELECT = (
-    "SELECT id, telegram_id, eaten_at, items, assumptions, total_kcal, protein_g, carbs_g,"
+    "SELECT id, telegram_id, chat_id, eaten_at, items, assumptions, total_kcal, protein_g, carbs_g,"
     " fat_g, confidence, photo_file_id, source_message_id, bot_message_id, status FROM meals"
 )
 
@@ -182,6 +184,7 @@ def _meal(row: sqlite3.Row) -> Meal:
     return Meal(
         id=int(row["id"]),
         telegram_id=int(row["telegram_id"]),
+        chat_id=int(row["chat_id"]),
         eaten_at=datetime.fromisoformat(row["eaten_at"]),
         items=tuple(MealItem(**i) for i in items),
         assumptions=tuple(json.loads(row["assumptions"])),
