@@ -122,6 +122,19 @@ def test_prune_processed(tmp_path: Path, core_repo: CoreRepository) -> None:
     assert core_repo.is_processed(2)
 
 
+def test_prune_removes_old_dead_letters(tmp_path: Path, core_repo: CoreRepository) -> None:
+    core_repo.stash([(1, '{"text": "old-dead-zz"}'), (2, "{}"), (3, "{}")], 4)
+    core_repo.dead_letter(1)
+    core_repo.dead_letter(2)
+    other = db.connect(tmp_path / "core.db")
+    other.execute("UPDATE inbox SET failed_at = '2000-01-01T00:00:00Z' WHERE update_id = 1")
+    other.close()
+    assert core_repo.prune_processed(keep_days=7) == 1
+    assert core_repo.dead_letters() == [2]
+    assert [uid for uid, _ in core_repo.pending()] == [3]
+    assert all(b"old-dead-zz" not in f.read_bytes() for f in tmp_path.glob("core.db*"))
+
+
 def test_model_call_counter(core_repo: CoreRepository) -> None:
     assert core_repo.model_calls("g", "2026-12-20") == 0
     assert core_repo.add_model_call("g", "2026-12-20") == 1

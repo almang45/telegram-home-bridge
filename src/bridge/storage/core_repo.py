@@ -112,12 +112,21 @@ class CoreRepository:
         return cur.rowcount == 1
 
     def prune_processed(self, keep_days: int) -> int:
-        cur = self._conn.execute(
-            "DELETE FROM processed_updates WHERE processed_at < strftime('%Y-%m-%dT%H:%M:%fZ',"
-            " 'now', ?)",
-            (f"-{keep_days} days",),
-        )
-        return cur.rowcount
+        """Drop handled ids and dead letters older than keep_days; returns rows removed."""
+        cutoff = (f"-{keep_days} days",)
+        with self._tx():
+            handled = self._conn.execute(
+                "DELETE FROM processed_updates WHERE processed_at < strftime('%Y-%m-%dT%H:%M:%fZ',"
+                " 'now', ?)",
+                cutoff,
+            ).rowcount
+            # Dead letters still hold message text; they get the same retention as handled rows.
+            dead = self._conn.execute(
+                "DELETE FROM inbox WHERE failed_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)",
+                cutoff,
+            ).rowcount
+        self._checkpoint()
+        return handled + dead
 
     def add_migrated_chat(self, new_chat_id: int, old_chat_id: int) -> None:
         self._conn.execute(
