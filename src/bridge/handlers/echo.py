@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 
-from bridge.core.updates import Incoming, Outgoing, Reply
+from bridge.core.updates import Command, Incoming, Outgoing, Reply
 from bridge.handlers.base import HandlerDeps, ScheduledJob
 
 
@@ -21,4 +21,7 @@ class EchoHandler:
         return [Reply(f"callback: {callback.callback_data}")]
 
     def scheduled_jobs(self) -> Sequence[ScheduledJob]:
+        return ()
+
+    def commands(self) -> Sequence[Command]:
         return ()

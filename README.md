@@ -99,8 +99,28 @@ A group with `handler: calorie` logs meals per person from a photo, an album or 
   10 MiB, JPEG/PNG/WebP, decompression-bomb check), re-encoded as JPEG without EXIF and never
   written to disk; only the Telegram `file_id` is stored. Other files get a clear rejection.
 - Data lives in the group's own `db` file (required, one per group): `users` (target and time
-  zone, created on the first message with `daily_target_kcal` and the group's `tz`) and `meals`.
-  The handler has no access to `core.db` or other handlers' files.
+  zone, created on the first message with `daily_target_kcal` and the group's `tz`), `meals`
+  and `presets`. The handler has no access to `core.db` or other handlers' files.
+
+### Commands
+
+Answered from the group's database only, never with a model call. At start the bot registers
+them with `setMyCommands` scoped to each calorie group's chat (a failure is logged and the bot
+runs on without the menu). Any other `/command` gets the fixed out-of-scope reply; a command
+addressed to another bot (`/today@other_bot`) is ignored.
+
+| Command | Effect |
+|---|---|
+| `/today` | Today's meals (time, items, kcal), total, macros and what is left of the target |
+| `/week` | Total per day for the last 7 days in the user's time zone; the average counts only days with a meal |
+| `/target <kkal>` | Sets the sender's daily target, 1000-5000 kcal; anything else shows the current target |
+| `/undo` | Deletes (soft) the sender's latest meal in this chat; never another person's |
+| `/save <nama>` | As a reply to the sender's own meal (the bot's reply or the original message): stores its items as preset `nama`, overwriting one with that name |
+| `/eat <nama>` | Logs the preset as a saved meal, identical every time |
+| `/presets`, `/delpreset <nama>` | Lists or deletes the sender's presets |
+
+Preset names are 1-32 characters of `a-z`, `0-9`, `-` and `_` (case is folded). Totals count
+saved meals and pending ones whose reply reached the chat, as in "Hari ini".
 
 ### Accuracy evaluation
 

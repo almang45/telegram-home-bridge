@@ -3,10 +3,18 @@
 from collections.abc import Sequence
 from typing import Protocol
 
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters, Update
+from telegram import (
+    Bot,
+    BotCommand,
+    BotCommandScopeChat,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    ReplyParameters,
+    Update,
+)
 from telegram.error import TelegramError
 
-from bridge.core.updates import ALLOWED_UPDATES, Reply
+from bridge.core.updates import ALLOWED_UPDATES, Command, Reply
 
 
 class DownloadError(Exception):
@@ -25,6 +33,11 @@ class FileSource(Protocol):
 
 
 class TelegramAPI(FileSource, Protocol):
+    @property
+    def bot_username(self) -> str | None:
+        """The bot's @username; known once the bot is initialised."""
+        ...
+
     async def get_updates(self, offset: int | None, timeout: int) -> Sequence[Update]: ...
 
     async def send(self, chat_id: int, thread_id: int | None, reply: Reply) -> int:
@@ -37,10 +50,16 @@ class TelegramAPI(FileSource, Protocol):
 
     async def answer_callback(self, callback_id: str, text: str | None = None) -> None: ...
 
+    async def set_commands(self, chat_id: int, commands: Sequence[Command]) -> None: ...
+
 
 class PtbTelegram:
     def __init__(self, bot: Bot) -> None:
         self.bot = bot
+
+    @property
+    def bot_username(self) -> str | None:
+        return self.bot.username
 
     async def get_updates(self, offset: int | None, timeout: int) -> Sequence[Update]:
         return await self.bot.get_updates(
@@ -78,6 +97,12 @@ class PtbTelegram:
 
     async def answer_callback(self, callback_id: str, text: str | None = None) -> None:
         await self.bot.answer_callback_query(callback_id, text=text)
+
+    async def set_commands(self, chat_id: int, commands: Sequence[Command]) -> None:
+        await self.bot.set_my_commands(
+            [BotCommand(c.name, c.description) for c in commands],
+            scope=BotCommandScopeChat(chat_id),
+        )
 
     async def download(self, file_id: str, max_bytes: int) -> bytes:
         try:

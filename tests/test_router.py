@@ -13,7 +13,13 @@ def test_routes_by_chat_and_topic(tmp_path: Path, core_repo: CoreRepository) -> 
         [group("chat", GROUP_A), group("topic", GROUP_A, thread_id=7), group("b", GROUP_B)],
     )
     router = Router.build(
-        config, REGISTRY, FakeModelClient(), core_repo, tmp_path, files=FakeTelegram()
+        config,
+        REGISTRY,
+        FakeModelClient(),
+        core_repo,
+        tmp_path,
+        files=FakeTelegram(),
+        bot_username="family_bot",
     )
     topic = router.resolve(GROUP_A, 7)
     chat = router.resolve(GROUP_A, 8)
@@ -24,6 +30,7 @@ def test_routes_by_chat_and_topic(tmp_path: Path, core_repo: CoreRepository) -> 
     assert topic.group.name == "topic"
     assert chat.group.name == "chat"
     assert isinstance(other.handler, EchoHandler)
+    assert other.handler._deps.bot_username == "family_bot"
     assert topic.handler is not chat.handler
     assert router.resolve(-5, None) is None
     assert router.knows_chat(GROUP_A)

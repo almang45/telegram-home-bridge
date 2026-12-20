@@ -1,14 +1,15 @@
 """Calorie handler: photo or text in, one model call, a pending meal with buttons out."""
 
 import logging
-from collections.abc import Callable, Sequence
+import re
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from bridge.core.config import ConfigError
 from bridge.core.model import Image, ModelError
-from bridge.core.updates import Edit, Incoming, Notice, Outgoing, Reply
+from bridge.core.updates import Command, Edit, Incoming, Notice, Outgoing, Reply
 from bridge.handlers.base import HandlerDeps, ScheduledJob
 from bridge.handlers.calorie import render
 from bridge.handlers.calorie.estimate import (
@@ -21,11 +22,21 @@ from bridge.handlers.calorie.estimate import (
     estimate_schema,
 )
 from bridge.handlers.calorie.photos import PhotoError, fetch
-from bridge.storage.calorie_repo import CalorieRepository, Meal, MealStatus, NewMeal, User
+from bridge.storage.calorie_repo import (
+    CalorieRepository,
+    Meal,
+    MealStatus,
+    NewMeal,
+    Preset,
+    User,
+)
 
 log = logging.getLogger(__name__)
 
 AUTO_CONFIRM_EVERY = timedelta(minutes=1)
+WEEK_DAYS = 7
+_CommandFn = Callable[[Incoming, User, str], Awaitable[Sequence[Outgoing]]]
+_PRESET_NAME = re.compile(rf"^[a-z0-9][a-z0-9_-]{{0,{render.PRESET_NAME_MAX - 1}}}$")
 
 _ACTION_STATUS: dict[str, MealStatus] = {
     render.ACTION_SAVE: "confirmed",
@@ -50,6 +61,16 @@ class CalorieHandler:
         self._now = now
         # Its own file only: the handler never sees core.db or another handler's database.
         self._repo = CalorieRepository.open(group.db)
+        self._commands: dict[str, _CommandFn] = {
+            "today": self._today,
+            "week": self._week,
+            "target": self._target,
+            "undo": self._undo,
+            "save": self._save_preset,
+            "eat": self._eat,
+            "presets": self._presets,
+            "delpreset": self._delete_preset,
+        }
 
     async def handle_message(self, message: Incoming) -> Sequence[Outgoing]:
         if message.user_id is None or message.message_id is None:
@@ -58,15 +79,15 @@ class CalorieHandler:
         text = (message.text or "").strip()
         if not has_media and not text:
             return []
-        if not has_media and text.startswith("/"):
-            # Commands are not meals; answered without spending a model call.
-            return [Reply(render.OUT_OF_SCOPE_TEXT, message.message_id)]
         user = self._repo.ensure_user(
             message.user_id,
             message.user_name,
             self._settings.daily_target_kcal,
             self._deps.group.tz,
         )
+        if not has_media and text.startswith("/"):
+            # Commands are answered from the database alone, never with a model call.
+            return await self._command(message, user, text)
         stored = self._repo.meal_by_source(message.chat_id, message.message_id)
         if stored is not None and self._repo.revive_unseen(stored.id, self._now()):
             # Auto-confirm dropped it because its reply never went out: offer it again, fresh.
@@ -77,6 +98,162 @@ class CalorieHandler:
             log.info("calorie.replayed", extra={"meal_id": stored.id})
             return [self._meal_reply(stored, user, message.message_id)]
         return [await self._estimate_reply(message, user, message.message_id)]
+
+    async def _command(self, message: Incoming, user: User, text: str) -> Sequence[Outgoing]:
+        head, _, arg = text.partition(" ")
+        name, _, addressee = head[1:].partition("@")
+        if addressee and addressee.casefold() != (self._deps.bot_username or "").casefold():
+            # "/cmd@otherbot" belongs to another bot in the group.
+            return []
+        name = name.lower()
+        run = self._commands.get(name)
+        if run is None:
+            return [Reply(render.OUT_OF_SCOPE_TEXT, message.message_id)]
+        log.info("calorie.command", extra={"command": name})
+        return await run(message, user, arg.strip())
+
+    def _local_today(self, user: User) -> tuple[ZoneInfo, date]:
+        tz = ZoneInfo(user.tz)
+        return tz, self._now().astimezone(tz).date()
+
+    async def _today(self, message: Incoming, user: User, _arg: str) -> Sequence[Outgoing]:
+        tz, day = self._local_today(user)
+        meals = self._repo.counted_meals(user.telegram_id, day, day, tz)
+        target = user.daily_target_kcal
+        return [
+            Reply(render.today_text(meals, day=day, tz=tz, target_kcal=target), message.message_id)
+        ]
+
+    async def _week(self, message: Incoming, user: User, _arg: str) -> Sequence[Outgoing]:
+        tz, today = self._local_today(user)
+        first = today - timedelta(days=WEEK_DAYS - 1)
+        totals: dict[date, float] = {}
+        for meal in self._repo.counted_meals(user.telegram_id, first, today, tz):
+            day = meal.eaten_at.astimezone(tz).date()
+            totals[day] = totals.get(day, 0.0) + meal.total_kcal
+        days = [(d, totals.get(d)) for d in (first + timedelta(days=n) for n in range(WEEK_DAYS))]
+        target = user.daily_target_kcal
+        return [Reply(render.week_text(days, target_kcal=target), message.message_id)]
+
+    async def _target(self, message: Incoming, user: User, arg: str) -> Sequence[Outgoing]:
+        kcal = int(arg) if arg.isdecimal() and len(arg) <= len(str(render.TARGET_MAX_KCAL)) else 0
+        if not render.TARGET_MIN_KCAL <= kcal <= render.TARGET_MAX_KCAL:
+            return [Reply(render.target_usage_text(user.daily_target_kcal), message.message_id)]
+        self._repo.set_target(user.telegram_id, kcal)
+        tz, day = self._local_today(user)
+        total = self._repo.day_total_kcal(user.telegram_id, day, tz)
+        return [Reply(render.target_set_text(kcal, total), message.message_id)]
+
+    async def _undo(self, message: Incoming, user: User, _arg: str) -> Sequence[Outgoing]:
+        if message.message_id is None:
+            return []
+        meal = self._repo.meal_undone_by(message.chat_id, message.message_id)
+        if meal is not None:
+            # Replayed after a crash: answer again instead of deleting the next meal.
+            log.info("calorie.replayed", extra={"meal_id": meal.id})
+        else:
+            meal = self._repo.latest_meal(user.telegram_id, message.chat_id)
+            if meal is None or not self._repo.undo_meal(meal, message.message_id):
+                return [Reply(render.UNDO_NOTHING_TEXT, message.message_id)]
+            log.info("calorie.meal_updated", extra={"meal_id": meal.id, "status": "deleted"})
+        tz = ZoneInfo(user.tz)
+        day = meal.eaten_at.astimezone(tz).date()
+        total = self._repo.day_total_kcal(user.telegram_id, day, tz)
+        out: list[Outgoing] = [
+            Reply(
+                render.undo_text(meal, day_total_kcal=total, target_kcal=user.daily_target_kcal),
+                message.message_id,
+            )
+        ]
+        if meal.bot_message_id is not None:
+            # The meal's own message would otherwise still show it saved, or offer its buttons.
+            out.append(Edit(meal.bot_message_id, render.CANCELLED_TEXT))
+        return out
+
+    async def _save_preset(self, message: Incoming, user: User, arg: str) -> Sequence[Outgoing]:
+        name = arg.lower()
+        if not _PRESET_NAME.match(name):
+            return [Reply(render.PRESET_NAME_TEXT, message.message_id)]
+        meal = self._replied_meal(message)
+        if meal is None or meal.status == "deleted":
+            return [Reply(render.SAVE_NEEDS_REPLY_TEXT, message.message_id)]
+        if meal.telegram_id != user.telegram_id:
+            return [Reply(render.SAVE_NOT_OWN_TEXT, message.message_id)]
+        replaced = self._repo.save_preset(user.telegram_id, name, meal, self._now())
+        preset = self._repo.preset(user.telegram_id, name)
+        if preset is None:
+            raise LookupError("preset missing after save")
+        log.info("calorie.preset_saved", extra={"meal_id": meal.id, "replaced": replaced})
+        return [Reply(render.preset_saved_text(preset, replaced=replaced), message.message_id)]
+
+    def _replied_meal(self, message: Incoming) -> Meal | None:
+        """The meal whose bot reply, or whose own source message, the message replies to."""
+        target = message.reply_to_message_id
+        if target is None:
+            return None
+        return self._repo.meal_by_bot_message(message.chat_id, target) or self._repo.meal_by_source(
+            message.chat_id, target
+        )
+
+    async def _eat(self, message: Incoming, user: User, arg: str) -> Sequence[Outgoing]:
+        name = arg.lower()
+        if not _PRESET_NAME.match(name):
+            return [Reply(render.PRESET_NAME_TEXT, message.message_id)]
+        if message.message_id is None:
+            return []
+        stored = self._repo.meal_by_source(message.chat_id, message.message_id)
+        if stored is not None:
+            # Replayed after a crash: the meal is already logged.
+            return [self._eaten_reply(stored, user, name, message.message_id)]
+        preset = self._repo.preset(user.telegram_id, name)
+        if preset is None:
+            return [Reply(render.preset_missing_text(name), message.message_id)]
+        meal = self._log_preset(preset, message, user.telegram_id, message.message_id)
+        log.info("calorie.preset_eaten", extra={"meal_id": meal.id})
+        return [self._eaten_reply(meal, user, name, message.message_id)]
+
+    def _log_preset(
+        self, preset: Preset, message: Incoming, telegram_id: int, source_message_id: int
+    ) -> Meal:
+        now = self._now()
+        # The user chose a known menu, so it is saved at once; /undo takes it back.
+        return self._repo.add_meal(
+            NewMeal(
+                telegram_id=telegram_id,
+                chat_id=message.chat_id,
+                eaten_at=message.sent_at or now,
+                items=preset.items,
+                assumptions=preset.assumptions,
+                total_kcal=preset.total_kcal,
+                protein_g=preset.protein_g,
+                carbs_g=preset.carbs_g,
+                fat_g=preset.fat_g,
+                confidence=preset.confidence,
+                photo_file_id=None,
+                source_message_id=source_message_id,
+            ),
+            now,
+            status="confirmed",
+        )
+
+    def _eaten_reply(self, meal: Meal, user: User, name: str, reply_to: int) -> Reply:
+        return Reply(
+            self._text(meal, user, render.preset_header(name)),
+            reply_to,
+            on_sent=lambda message_id: self._repo.set_bot_message(meal.id, message_id),
+        )
+
+    async def _presets(self, message: Incoming, user: User, _arg: str) -> Sequence[Outgoing]:
+        presets = self._repo.presets(user.telegram_id)
+        return [Reply(render.presets_text(presets), message.message_id)]
+
+    async def _delete_preset(self, message: Incoming, user: User, arg: str) -> Sequence[Outgoing]:
+        name = arg.lower()
+        if not _PRESET_NAME.match(name):
+            return [Reply(render.PRESET_NAME_TEXT, message.message_id)]
+        if not self._repo.delete_preset(user.telegram_id, name):
+            return [Reply(render.preset_missing_text(name), message.message_id)]
+        return [Reply(render.preset_deleted_text(name), message.message_id)]
 
     async def _estimate_reply(self, message: Incoming, user: User, reply_to: int) -> Reply:
         """The message's single model call, and the reply rendered from its outcome."""
@@ -214,6 +391,9 @@ class CalorieHandler:
 
     def scheduled_jobs(self) -> Sequence[ScheduledJob]:
         return (ScheduledJob("auto_confirm", AUTO_CONFIRM_EVERY, self.auto_confirm),)
+
+    def commands(self) -> Sequence[Command]:
+        return render.COMMANDS
 
     async def auto_confirm(self) -> Sequence[Outgoing]:
         cutoff = self._now() - timedelta(minutes=self._settings.auto_confirm_after_min)

@@ -125,7 +125,7 @@ _LINE_PATTERNS = [
     re.compile(r"^- [^\n]{1,120}$"),
     re.compile(rf"^Hari ini: {_NUM} / {_NUM} kkal \((sisa|lebih) {_NUM} kkal\)$"),
 ]
-_HEADERS = {render.SAVED_HEADER, render.AUTO_SAVED_HEADER} | {
+_HEADERS = {render.SAVED_HEADER, render.AUTO_SAVED_HEADER, render.preset_header("pagi")} | {
     render.pending_header(m) for m in (30,)
 }
 _FIXED = {
@@ -141,6 +141,13 @@ _FIXED = {
     render.CORRECT_TEXT,
     *render.PHOTO_TEXT.values(),
     *render.CLARIFY_TEXT.values(),
+    render.UNDO_NOTHING_TEXT,
+    render.PRESET_NAME_TEXT,
+    render.SAVE_NEEDS_REPLY_TEXT,
+    render.SAVE_NOT_OWN_TEXT,
+    render.PRESETS_EMPTY_TEXT,
+    render.preset_missing_text("pagi"),
+    render.target_usage_text(2000),
 }
 
 
@@ -217,20 +224,38 @@ def _text_arg(call: ast.Call) -> ast.expr | None:
     return next((k.value for k in call.keywords if k.arg == "text"), None)
 
 
-def _from_code(node: ast.expr) -> bool:
-    """Only fixed strings from render, the pending header template, or self._text(...).
+# Templates fed only config numbers, stored (already flattened) meals and presets, or preset
+# names the handler validated against a strict pattern.
+_TEMPLATES = frozenset(
+    {
+        "pending_header",
+        "today_text",
+        "week_text",
+        "target_usage_text",
+        "target_set_text",
+        "undo_text",
+        "preset_saved_text",
+        "preset_missing_text",
+        "preset_deleted_text",
+        "presets_text",
+    }
+)
 
-    Limit: this checks call sites, not what the helpers return. render.pending_header takes
-    only config ints, and self._text only feeds the stored, validated Meal to
-    render.meal_text; test_no_output_carries_free_model_text proves those templates.
+
+def _from_code(node: ast.expr) -> bool:
+    """Only fixed strings from render, a listed render template, or self._text(...).
+
+    Limit: this checks call sites, not what the helpers return. self._text only feeds the
+    stored, validated Meal to render.meal_text; test_no_output_carries_free_model_text and
+    test_command_output_is_rendered_by_code prove those templates.
     """
     match node:
         case ast.Attribute(value=ast.Name(id="render"), attr=attr) if attr.isupper():
             return True
         case ast.Subscript(value=ast.Attribute(value=ast.Name(id="render"), attr=attr)):
             return attr.isupper()
-        case ast.Call(func=ast.Attribute(value=ast.Name(id="render"), attr="pending_header")):
-            return True
+        case ast.Call(func=ast.Attribute(value=ast.Name(id="render"), attr=attr)):
+            return attr in _TEMPLATES
         case ast.Call(func=ast.Attribute(value=ast.Name(id="self"), attr="_text")):
             return True
     return False
@@ -321,6 +346,7 @@ def test_handler_deps_offer_no_core_storage() -> None:
         "model",
         "data_dir",
         "files",
+        "bot_username",
     }
 
 
@@ -364,3 +390,52 @@ async def test_history_is_isolated_per_chat(tmp_path: Path) -> None:
     assert a._repo.meal_by_source(GROUP_B, 20) is None
     # Today's total in chat B ignores the same user's meal in chat A.
     assert texts(reply)[0].endswith("Hari ini: 520 / 2.000 kkal (sisa 1.480 kkal)")
+
+
+_COMMAND_LINES = [
+    re.compile(r"^📋 Hari ini \(\w{3} \d\d/\d\d\)$"),
+    re.compile(rf"^• \d\d:\d\d [^\n]{{1,200}} — {_NUM} kkal$"),
+    re.compile(rf"^Total: {_NUM} kkal$"),
+    re.compile(rf"^Protein {_NUM} g · Karbo {_NUM} g · Lemak {_NUM} g$"),
+    re.compile(rf"^Target: {_NUM} kkal \((sisa|lebih) {_NUM} kkal\)$"),
+    re.compile(r"^📅 7 hari terakhir$"),
+    re.compile(rf"^\w{{3}} \d\d/\d\d: (—|{_NUM} kkal)$"),
+    re.compile(rf"^Rata-rata: {_NUM} kkal/hari \(\d hari tercatat\) · target {_NUM} kkal$"),
+    re.compile(rf"^↩️ Dihapus: [^\n]{{1,200}} — {_NUM} kkal$"),
+    re.compile(rf"^Hari ini: {_NUM} / {_NUM} kkal \((sisa|lebih) {_NUM} kkal\)$"),
+    re.compile(rf"^⭐ Preset [a-z0-9_-]{{1,32}} (disimpan|diperbarui): \d+ item, {_NUM} kkal\."),
+    re.compile(rf"^🎯 Target harian sekarang {_NUM} kkal\.$"),
+    re.compile(r"^⭐ Presetmu$"),
+    re.compile(rf"^• [a-z0-9_-]{{1,32}} — {_NUM} kkal$"),
+    re.compile(r"^Catat dengan /eat <nama>, hapus dengan /delpreset <nama>\.$"),
+]
+
+
+async def test_command_output_is_rendered_by_code(tmp_path: Path) -> None:
+    rng = random.Random(22)
+    payloads = [
+        meal_payload(*(item(rng.choice(HOSTILE)) for _ in range(rng.randint(1, 5))))
+        for _ in range(20)
+    ]
+    model = ScriptedModel(*payloads)
+    handler, _ = make_handler(tmp_path, model)
+    for n in range(1, 21):
+        for reply in await handler.handle_message(incoming(n, text=rng.choice(HOSTILE))):
+            if isinstance(reply, Reply) and reply.on_sent is not None:
+                reply.on_sent(20_000 + n)
+    bodies = ["/today", "/week", "/presets", "/target 1800", "/undo", "/eat pagi"]
+    outputs: list[Outgoing] = []
+    for n, body in enumerate(bodies, start=100):
+        outputs += await handler.handle_message(incoming(n, text=body))
+    outputs += await handler.handle_message(incoming(200, text="/save pagi", reply_to=20_019))
+    outputs += await handler.handle_message(incoming(201, text="/presets"))
+    outputs += await handler.handle_message(incoming(202, text="/eat pagi"))
+    assert len(model.calls) == 20
+    assert handler._repo.presets(ALICE)  # the /save path ran on a hostile meal
+    for o in outputs:
+        if o.text in _FIXED or o.text.startswith(render.preset_header("pagi")):
+            assert_rendered_by_code(o.text)
+            continue
+        for line in o.text.split("\n"):
+            assert line.isprintable(), line
+            assert any(p.match(line) for p in _COMMAND_LINES), line
