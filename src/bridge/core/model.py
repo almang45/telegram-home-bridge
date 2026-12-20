@@ -1,45 +1,48 @@
-"""Single gateway to the Anthropic Messages API: validated Pydantic objects or typed errors."""
+"""Single gateway to the model via the Claude Code CLI: validated Pydantic objects or typed errors.
 
+The CLI runs on the owner's subscription (CLAUDE_CODE_OAUTH_TOKEN). It is isolated from any
+user config: own CLAUDE_CONFIG_DIR, no settings sources, no MCP, no tools, no saved session.
+Prompt, caption, images and model output are never logged; only model, exit code, duration and
+the error class are.
+"""
+
+import asyncio
 import base64
+import json
 import logging
+import os
+import signal
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from pathlib import Path
+from typing import Any, Literal, Protocol
 
-import anthropic
-from anthropic.types import (
-    ImageBlockParam,
-    Message,
-    MessageParam,
-    TextBlockParam,
-)
-from pydantic import BaseModel, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError
 
 log = logging.getLogger(__name__)
 
-# Non-streaming: read bounds the whole generation. 1024 tokens of structured output at
-# ~40 tok/s is ~25 s, well inside 60 s.
-REQUEST_TIMEOUT = anthropic.Timeout(connect=5.0, read=60.0, write=5.0, pool=5.0)
-# The SDK retries 408/409/429/5xx (529 overloaded included) with exponential backoff and jitter.
-MAX_RETRIES = 2
-DEFAULT_MAX_TOKENS = 1024
-# Mirrors the SDK's backoff (anthropic._constants); a test pins the values.
-SDK_INITIAL_RETRY_DELAY_S = 0.5
-SDK_MAX_RETRY_DELAY_S = 8.0
-
-
-def _attempt_budget_s(timeout: anthropic.Timeout) -> float:
-    return sum(t or 0.0 for t in (timeout.pool, timeout.connect, timeout.write, timeout.read))
-
-
-# Longest one complete() can take; the per-message timeout must not be shorter. A server
-# retry-after header can stretch a retry past this; the message timeout then cuts it off.
-WORST_CASE_S = (MAX_RETRIES + 1) * _attempt_budget_s(REQUEST_TIMEOUT) + sum(
-    min(SDK_INITIAL_RETRY_DELAY_S * 2**n, SDK_MAX_RETRY_DELAY_S) for n in range(MAX_RETRIES)
-)
+# One API attempt inside the CLI (API_TIMEOUT_MS), and how often the CLI retries it.
+API_ATTEMPT_TIMEOUT_S = 60
+CLI_MAX_RETRIES = 2
+# CLI start-up (~1-3 s) plus its retry backoff, which is not documented.
+STARTUP_AND_BACKOFF_S = 20.0
+# Hard wall clock per call: the process group is killed at this point, so any extra CLI retry
+# (structured-output re-asks, 401 refresh) is cut off here rather than stretching the call.
+CALL_TIMEOUT_S = (CLI_MAX_RETRIES + 1) * API_ATTEMPT_TIMEOUT_S + STARTUP_AND_BACKOFF_S
+# SIGKILL and reaping the process after the timeout.
+KILL_REAP_S = 5.0
+# Longest one complete() can take; the per-message timeout must not be shorter.
+WORST_CASE_S = CALL_TIMEOUT_S + KILL_REAP_S
 # Download and decode of all photos of one message together, before its model call.
 PHOTO_BUDGET_S = 30.0
+# stream-json without --replay-user-messages never echoes the images; a few KiB is normal.
+MAX_STDOUT_BYTES = 1 << 20
+
+_AUTH_STATUSES = frozenset({401, 403})
+_RATE_LIMIT_STATUS = 429
+_AUTH_ERRORS = frozenset({"authentication_failed"})
+_QUOTA_ERRORS = frozenset({"rate_limit", "billing_error"})
 
 MediaType = Literal["image/jpeg", "image/png", "image/gif", "image/webp"]
 
@@ -49,7 +52,19 @@ class ModelError(Exception):
 
 
 class ModelAPIError(ModelError):
-    """The API was unreachable or returned an error after retries."""
+    """The CLI could not run or the API returned an error after the CLI's retries."""
+
+
+class ModelAuthError(ModelAPIError):
+    """The OAuth token was rejected or missing; run `claude setup-token` again."""
+
+
+class ModelQuotaError(ModelAPIError):
+    """The subscription's usage limit or rate limit was hit."""
+
+
+class ModelTimeoutError(ModelError):
+    """The call exceeded CALL_TIMEOUT_S; the CLI process group was killed."""
 
 
 class RefusalError(ModelError):
@@ -59,17 +74,11 @@ class RefusalError(ModelError):
 
 
 class MaxTokensError(ModelError):
-    """Output hit max_tokens, so the JSON is truncated."""
-
-
-class UnexpectedStopError(ModelError):
-    def __init__(self, stop_reason: str | None) -> None:
-        super().__init__(f"unexpected stop_reason={stop_reason}")
-        self.stop_reason = stop_reason
+    """Output hit the token limit, so the JSON is truncated."""
 
 
 class SchemaMismatchError(ModelError):
-    """The response text did not validate against the requested schema."""
+    """The response did not validate against the requested schema."""
 
 
 @dataclass(frozen=True)
@@ -90,15 +99,35 @@ class ModelClient(Protocol):
     ) -> T: ...
 
 
-def build_anthropic(api_key: SecretStr) -> anthropic.AsyncAnthropic:
-    return anthropic.AsyncAnthropic(
-        api_key=api_key.get_secret_value(), timeout=REQUEST_TIMEOUT, max_retries=MAX_RETRIES
-    )
+class _CliResult(BaseModel):
+    """The final `result` line of the CLI's stream-json output; extra fields are ignored."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    type: Literal["result"]
+    subtype: str
+    is_error: bool
+    stop_reason: str | None = None
+    api_error_status: int | None = None
+    structured_output: Any = None
 
 
-class AnthropicModelClient:
-    def __init__(self, client: anthropic.AsyncAnthropic) -> None:
-        self._client = client
+@dataclass(frozen=True)
+class _Run:
+    result: _CliResult | None
+    error_codes: frozenset[str]
+    rate_limited: bool
+
+
+class ClaudeCliModelClient:
+    def __init__(self, executable: Path, token: SecretStr, home: Path) -> None:
+        self._executable = executable
+        self._token = token
+        self._home = home
+        self._workdir = home / "work"
+        self._tmpdir = home / "tmp"
+        for path in (home, self._workdir, self._tmpdir):
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     async def complete[T: BaseModel](
         self,
@@ -111,36 +140,126 @@ class AnthropicModelClient:
     ) -> T:
         started = time.monotonic()
         try:
-            message = await self._client.messages.create(
-                model=model,
-                max_tokens=DEFAULT_MAX_TOKENS,
-                # Stable system prompt first and cached, so repeated photos only pay for the image.
-                system=[_cached_text(system)],
-                messages=[_user_message(prompt, images)],
-                output_config={
-                    "format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}
-                },
+            exit_code, run = await self._run(
+                self.argv(model, system, schema), _stdin_message(prompt, images)
             )
-        except anthropic.APIError as exc:
+            value = _validated(schema, exit_code, run)
+        except ModelError as exc:
             log.error(
                 "model.call_failed",
-                extra={
-                    "model": model,
-                    "error": type(exc).__name__,
-                    "duration_ms": _ms_since(started),
-                },
+                extra={"model": model, "error": type(exc).__name__, "duration_ms": _ms(started)},
             )
-            raise ModelAPIError(f"{type(exc).__name__} from Messages API") from exc
-        _log_usage(message, started)
-        return _validated(schema, message)
+            raise
+        log.info(
+            "model.call",
+            extra={"model": model, "exit_code": exit_code, "duration_ms": _ms(started)},
+        )
+        return value
+
+    def argv(self, model: str, system: str, schema: type[BaseModel]) -> list[str]:
+        return [
+            str(self._executable),
+            "--print",
+            # stream-json input carries base64 image blocks on stdin, so nothing touches disk;
+            # the CLI requires stream-json output (and --verbose) with it.
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--model",
+            model,
+            "--system-prompt",
+            system,
+            "--json-schema",
+            json.dumps(schema.model_json_schema(), separators=(",", ":")),
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--no-session-persistence",
+            "--disable-slash-commands",
+            "--safe-mode",
+        ]
+
+    def env(self) -> dict[str, str]:
+        # Built from scratch: the bot's own secrets (TELEGRAM_BOT_TOKEN) and any ANTHROPIC_*
+        # variable, which would outrank the OAuth token, never reach the CLI.
+        return {
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+            "HOME": str(self._home),
+            "CLAUDE_CONFIG_DIR": str(self._home),
+            "TMPDIR": str(self._tmpdir),
+            "CLAUDE_CODE_OAUTH_TOKEN": self._token.get_secret_value(),
+            "API_TIMEOUT_MS": str(API_ATTEMPT_TIMEOUT_S * 1000),
+            "CLAUDE_CODE_MAX_RETRIES": str(CLI_MAX_RETRIES),
+            "DISABLE_AUTOUPDATER": "1",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        }
+
+    async def _run(self, argv: list[str], stdin: bytes) -> tuple[int, _Run]:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                # Never read: it may carry request details and is not logged anyway.
+                stderr=asyncio.subprocess.DEVNULL,
+                cwd=self._workdir,
+                env=self.env(),
+                # Own process group, so a timeout or cancel kills the CLI and anything it spawned.
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise ModelAPIError(f"cannot start claude CLI: {type(exc).__name__}") from None
+        try:
+            async with asyncio.timeout(CALL_TIMEOUT_S):
+                stdout, _ = await asyncio.gather(_read_capped(proc), _feed(proc, stdin))
+                exit_code = await proc.wait()
+        except TimeoutError:
+            raise ModelTimeoutError(f"claude CLI exceeded {CALL_TIMEOUT_S:.0f} s") from None
+        finally:
+            _kill_group(proc)
+            if proc.returncode is None:
+                await proc.wait()
+        return exit_code, _parse(stdout)
 
 
-def _cached_text(text: str) -> TextBlockParam:
-    return {"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}
+async def _feed(proc: asyncio.subprocess.Process, data: bytes) -> None:
+    assert proc.stdin is not None  # noqa: S101 - stdin=PIPE above
+    try:
+        proc.stdin.write(data)
+        await proc.stdin.drain()
+        proc.stdin.close()
+    except (BrokenPipeError, ConnectionResetError):
+        # The CLI exited before reading its input; the exit code and result report why.
+        return
 
 
-def _user_message(prompt: str, images: Sequence[Image]) -> MessageParam:
-    blocks: list[ImageBlockParam | TextBlockParam] = [
+async def _read_capped(proc: asyncio.subprocess.Process) -> bytes:
+    assert proc.stdout is not None  # noqa: S101 - stdout=PIPE above
+    out = bytearray()
+    while chunk := await proc.stdout.read(65536):
+        out += chunk
+        if len(out) > MAX_STDOUT_BYTES:
+            raise SchemaMismatchError(f"claude CLI output exceeded {MAX_STDOUT_BYTES} bytes")
+    return bytes(out)
+
+
+def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        # Normal exit: the group is already empty.
+        return
+
+
+def _stdin_message(prompt: str, images: Sequence[Image]) -> bytes:
+    blocks: list[dict[str, Any]] = [
         {
             "type": "image",
             "source": {
@@ -152,46 +271,70 @@ def _user_message(prompt: str, images: Sequence[Image]) -> MessageParam:
         for img in images
     ]
     blocks.append({"type": "text", "text": prompt})
-    return {"role": "user", "content": blocks}
+    message = {
+        "type": "user",
+        "message": {"role": "user", "content": blocks},
+        "parent_tool_use_id": None,
+    }
+    return json.dumps(message).encode() + b"\n"
 
 
-def _validated[T: BaseModel](schema: type[T], message: Message) -> T:
-    # Check stop_reason before parsing: a refusal or truncation must never look like data.
-    match message.stop_reason:
-        case "end_turn":
-            pass
-        case "refusal":
-            category = message.stop_details.category if message.stop_details else None
-            raise RefusalError(category)
-        case "max_tokens":
-            raise MaxTokensError(f"output truncated at max_tokens for {message.model}")
-        case other:
-            raise UnexpectedStopError(other)
-    text = "".join(block.text for block in message.content if block.type == "text")
+def _parse(stdout: bytes) -> _Run:
+    result: _CliResult | None = None
+    errors: set[str] = set()
+    rate_limited = False
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            # Not an event (e.g. a CLI warning); the result line alone decides the outcome.
+            continue
+        if not isinstance(event, dict):
+            continue
+        match event.get("type"):
+            case "result":
+                try:
+                    result = _CliResult.model_validate(event)
+                except ValidationError:
+                    raise SchemaMismatchError("claude CLI result line is malformed") from None
+            case "assistant" if isinstance(event.get("error"), str):
+                errors.add(event["error"])
+            case "rate_limit_event":
+                info = event.get("rate_limit_info")
+                rate_limited |= isinstance(info, dict) and info.get("status") == "rejected"
+    return _Run(result, frozenset(errors), rate_limited)
+
+
+def _validated[T: BaseModel](schema: type[T], exit_code: int, run: _Run) -> T:
+    # Error messages carry status codes only: CLI text may echo the request.
+    res = run.result
+    if res is None:
+        raise ModelAPIError(f"claude CLI exited {exit_code} without a result")
+    if res.is_error or res.subtype != "success":
+        status = res.api_error_status
+        if status in _AUTH_STATUSES or run.error_codes & _AUTH_ERRORS:
+            raise ModelAuthError(f"claude CLI auth failed (status={status})")
+        if status == _RATE_LIMIT_STATUS or run.rate_limited or run.error_codes & _QUOTA_ERRORS:
+            raise ModelQuotaError(f"claude CLI quota or rate limit (status={status})")
+        if res.subtype == "error_max_structured_output_retries":
+            raise SchemaMismatchError(f"no valid {schema.__name__} after CLI retries")
+        raise ModelAPIError(f"claude CLI failed (subtype={res.subtype}, status={status})")
+    if exit_code != 0:
+        raise ModelAPIError(f"claude CLI exited {exit_code} after a success result")
+    if res.stop_reason == "refusal":
+        raise RefusalError(None)
+    if res.stop_reason == "max_tokens":
+        raise MaxTokensError("output truncated at the token limit")
+    if res.structured_output is None:
+        raise SchemaMismatchError(f"no structured output for {schema.__name__}")
     try:
-        return schema.model_validate_json(text)
+        # Re-validated here: the CLI's own schema check is not the trust boundary.
+        return schema.model_validate(res.structured_output)
     except ValidationError as exc:
         # Error locations only: the model output may echo user content.
         locs = sorted({".".join(map(str, e["loc"])) or "<root>" for e in exc.errors()})
         raise SchemaMismatchError(f"response does not match {schema.__name__}: {locs}") from None
 
 
-def _log_usage(message: Message, started: float) -> None:
-    usage = message.usage
-    log.info(
-        "model.call",
-        extra={
-            "model": message.model,
-            "stop_reason": message.stop_reason,
-            "input_tokens": usage.input_tokens,
-            "output_tokens": usage.output_tokens,
-            "cache_read_input_tokens": usage.cache_read_input_tokens,
-            "cache_creation_input_tokens": usage.cache_creation_input_tokens,
-            "duration_ms": _ms_since(started),
-            "request_id": message._request_id,
-        },
-    )
-
-
-def _ms_since(started: float) -> int:
+def _ms(started: float) -> int:
     return round((time.monotonic() - started) * 1000)

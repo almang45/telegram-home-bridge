@@ -1,7 +1,7 @@
 # telegram-home-bridge
 
 Telegram bot bridge for the household. Each Telegram chat is routed by `chat_id` to a handler:
-first calorie tracking from food photos (Anthropic Messages API), later inventory.
+first calorie tracking from food photos (Claude via the Claude Code CLI), later inventory.
 
 ## Architecture
 
@@ -133,11 +133,53 @@ data dir, known `tz`); any error is logged with the offending field and the proc
 | `BRIDGE_DATA_DIR` | `/data` | Writable state directory (SQLite, healthcheck probe) |
 | `BRIDGE_CONFIG_FILE` | `config/groups.yaml` | Routing config, relative to the working directory |
 | `TELEGRAM_BOT_TOKEN` | – | Bot token from BotFather (required) |
-| `ANTHROPIC_API_KEY` | – | Anthropic Messages API key (required) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | – | Claude Code OAuth token from `claude setup-token` (required) |
 | `BRIDGE_HEARTBEAT_FILE` | `/tmp/bridge-heartbeat` | Touched every poll cycle; read by the healthcheck |
 | `BRIDGE_HEARTBEAT_MAX_AGE_S` | `90` | Healthcheck fails when the heartbeat is older |
 
 Secrets come from Podman secrets or the environment; never commit them.
+
+### Model backend (Claude Code CLI)
+
+The bot calls the model through `claude -p` on the bot owner's Claude subscription; there is no
+Anthropic API key. Create the token once, on a machine where you are logged in to Claude Code:
+
+```sh
+claude setup-token          # prints a one-year OAuth token; it is not saved anywhere
+```
+
+Pass it as `CLAUDE_CODE_OAUTH_TOKEN` (a Podman secret in production, M4). The token is stripped,
+never logged, and redacted from log lines. Do not also set `ANTHROPIC_API_KEY` or
+`ANTHROPIC_AUTH_TOKEN`: the CLI would prefer them; the bot does not pass them to the CLI anyway.
+
+- Quota is shared with every other Claude Code use on the same account. `limits.daily_model_calls`
+  stays the bot's brake; a hit usage limit becomes `ModelQuotaError` and the user sees the fixed
+  "estimate failed" text.
+- Each call is isolated from any personal Claude Code setup: its own config dir
+  `$BRIDGE_DATA_DIR/claude` (also `HOME` and `TMPDIR` of the CLI), `--setting-sources ""`,
+  `--strict-mcp-config`, `--tools ""`, `--safe-mode`, `--disable-slash-commands`,
+  `--no-session-persistence` and the bot's own `--system-prompt`. The environment is built from
+  scratch, so `TELEGRAM_BOT_TOKEN` never reaches the CLI. `--bare` is not used: it ignores OAuth.
+- Photos go to the CLI as base64 image blocks on stdin (`--input-format stream-json`), never as
+  files. The prompt goes over stdin, the token over the environment, so neither shows in `ps`.
+- The structured output (`--json-schema`) is validated again with the same Pydantic model.
+- One call has a hard limit of 200 s (3 API attempts x 60 s via `API_TIMEOUT_MS` and
+  `CLAUDE_CODE_MAX_RETRIES=2`, plus start-up); the CLI's process group is then killed, as on
+  shutdown. `message_timeout_s` must be at least 30 s (photos) + 205 s.
+- The container image installs the Claude Code native binary at a pinned version, checked against
+  the SHA-256 from the release's signed `manifest.json` (see `Dockerfile`). Claude Code is
+  Anthropic's proprietary software under its own terms
+  ([legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)): the binary must
+  not be modified, and shipping it inside a product for others falls under the Commercial Terms.
+  The image is meant for the owner's own use; CI pushes it to GHCR on `v*` tags, so keep that
+  package private.
+
+Local run: install Claude Code (`curl -fsSL https://claude.ai/install.sh | bash`), then
+
+```sh
+export TELEGRAM_BOT_TOKEN=... CLAUDE_CODE_OAUTH_TOKEN=...
+make run                    # the CLI's config lives in ./data/claude, not in ~/.claude
+```
 
 ## CI
 

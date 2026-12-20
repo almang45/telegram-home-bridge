@@ -17,7 +17,7 @@ class NetworkBlockedError(RuntimeError):
 
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The suite must never reach the Anthropic or Telegram APIs; any TCP connect fails loudly.
+    # The suite must never reach the model or Telegram APIs; any TCP connect fails loudly.
     real_connect = socket.socket.connect
     real_connect_ex = socket.socket.connect_ex
 
@@ -55,7 +55,7 @@ def core_repo(tmp_path: Path) -> Iterator[CoreRepository]:
 def secrets_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, str]:
     env = {
         "TELEGRAM_BOT_TOKEN": "123456:fake-telegram-token-for-tests",
-        "ANTHROPIC_API_KEY": "sk-ant-fake-key-for-tests",
+        "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-fake-token-for-tests",
         "BRIDGE_DATA_DIR": str(tmp_path),
     }
     for key, value in env.items():

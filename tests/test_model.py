@@ -1,30 +1,28 @@
+import asyncio
 import json
 import logging
-from collections.abc import Callable
+import subprocess
+from pathlib import Path
 from typing import Any
 
-import anthropic
-import httpx2
 import pytest
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel
 
+from bridge.core import model as model_mod
 from bridge.core.model import (
-    DEFAULT_MAX_TOKENS,
-    MAX_RETRIES,
-    REQUEST_TIMEOUT,
-    SDK_INITIAL_RETRY_DELAY_S,
-    SDK_MAX_RETRY_DELAY_S,
+    CALL_TIMEOUT_S,
     WORST_CASE_S,
-    AnthropicModelClient,
     Image,
     MaxTokensError,
     ModelAPIError,
+    ModelAuthError,
+    ModelError,
+    ModelQuotaError,
+    ModelTimeoutError,
     RefusalError,
     SchemaMismatchError,
-    UnexpectedStopError,
-    build_anthropic,
 )
-from tests.conftest import NetworkBlockedError
+from tests.fake_cli import TOKEN, FakeCli, fake_cli, result
 
 
 class Meal(BaseModel):
@@ -32,52 +30,28 @@ class Meal(BaseModel):
     kcal: int
 
 
-Handler = Callable[[httpx2.Request], httpx2.Response]
+async def _complete(cli: FakeCli) -> Meal:
+    return await cli.client.complete(Meal, model="claude-sonnet-5-5", system="sys", prompt="p")
 
 
-def _message(text: str, stop_reason: str = "end_turn", **extra: Any) -> dict[str, Any]:
-    return {
-        "id": "msg_1",
-        "type": "message",
-        "role": "assistant",
-        "model": "claude-sonnet-5-5",
-        "content": [
-            {"type": "thinking", "thinking": "", "signature": "s"},
-            {"type": "text", "text": text},
-        ],
-        "stop_reason": stop_reason,
-        "stop_sequence": None,
-        "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 7},
-        **extra,
-    }
+def _alive(pid: int) -> bool:
+    # ps, not kill(0): a zombie still answers kill(0).
+    ps = subprocess.run(  # noqa: S603
+        ["ps", "-o", "stat=", "-p", str(pid)],  # noqa: S607
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    state = ps.stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
-def _client(handler: Handler, max_retries: int = 0) -> AnthropicModelClient:
-    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-    sdk = anthropic.AsyncAnthropic(api_key="sk-ant-fake", http_client=http, max_retries=max_retries)
-    return AnthropicModelClient(sdk)
-
-
-def _reply(body: dict[str, Any], requests: list[dict[str, Any]] | None = None) -> Handler:
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        if requests is not None:
-            requests.append(json.loads(request.content))
-        return httpx2.Response(200, json=body)
-
-    return handler
-
-
-async def _complete(client: AnthropicModelClient) -> Meal:
-    return await client.complete(Meal, model="claude-sonnet-5-5", system="sys", prompt="p")
-
-
-async def test_returns_validated_object_and_builds_request(
-    caplog: pytest.LogCaptureFixture,
+async def test_returns_validated_object_and_sends_images_on_stdin(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    sent: list[dict[str, Any]] = []
-    client = _client(_reply(_message('{"name": "rice", "kcal": 200}'), sent))
+    cli = fake_cli(tmp_path, result({"name": "rice", "kcal": 200}))
     caplog.set_level(logging.INFO)
-    meal = await client.complete(
+    meal = await cli.client.complete(
         Meal,
         model="claude-sonnet-5-5",
         system="system prompt",
@@ -85,107 +59,211 @@ async def test_returns_validated_object_and_builds_request(
         images=[Image("image/jpeg", b"\xff\xd8jpeg")],
     )
     assert meal == Meal(name="rice", kcal=200)
-    body = sent[0]
-    assert body["system"] == [
-        {"type": "text", "text": "system prompt", "cache_control": {"type": "ephemeral"}}
-    ]
-    image, text = body["messages"][0]["content"]
+    message = json.loads(cli.record()["stdin"])
+    image, text = message["message"]["content"]
+    assert message["type"] == "user"
     assert image["source"] == {"type": "base64", "media_type": "image/jpeg", "data": "/9hqcGVn"}
     assert text == {"type": "text", "text": "what is this"}
-    fmt = body["output_config"]["format"]
-    assert fmt["type"] == "json_schema"
-    assert set(fmt["schema"]["required"]) == {"name", "kcal"}
-    usage = next(r for r in caplog.records if r.getMessage() == "model.call")
-    assert (usage.input_tokens, usage.output_tokens) == (10, 5)  # type: ignore[attr-defined]
+    call = next(r for r in caplog.records if r.getMessage() == "model.call")
+    assert (call.exit_code, call.model) == (0, "claude-sonnet-5-5")  # type: ignore[attr-defined]
     assert "what is this" not in caplog.text
+    assert "rice" not in caplog.text
+
+
+async def test_argv_isolates_the_cli_and_gives_it_no_tools(tmp_path: Path) -> None:
+    cli = fake_cli(tmp_path, result({"name": "rice", "kcal": 1}))
+    await _complete(cli)
+    rec = cli.record()
+    argv: list[str] = rec["argv"]
+
+    def value(flag: str) -> str:
+        return argv[argv.index(flag) + 1]
+
+    assert argv[0] == "--print"
+    assert value("--tools") == ""
+    assert value("--setting-sources") == ""
+    assert value("--input-format") == value("--output-format") == "stream-json"
+    assert value("--model") == "claude-sonnet-5-5"
+    assert value("--system-prompt") == "sys"
+    assert {"--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"} <= set(
+        argv
+    )
+    assert "--safe-mode" in argv
+    assert "--mcp-config" not in argv
+    assert "--bare" not in argv  # bare mode ignores OAuth tokens
+    assert set(json.loads(value("--json-schema"))["required"]) == {"name", "kcal"}
+    # The prompt goes over stdin, the token over env: neither shows in `ps`.
+    assert "p" not in argv
+    assert not any(TOKEN in a for a in argv)
+
+
+async def test_env_is_built_from_scratch_with_a_bot_only_config_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:leak")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-should-not-pass")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))
+    cli = fake_cli(tmp_path, result({"name": "rice", "kcal": 1}))
+    await _complete(cli)
+    rec = cli.record()
+    env: dict[str, str] = rec["env"]
+    home = tmp_path / "data" / "claude"
+    assert env["CLAUDE_CONFIG_DIR"] == env["HOME"] == str(home)
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == TOKEN
+    assert Path(rec["cwd"]).resolve() == (home / "work").resolve()
+    assert "TELEGRAM_BOT_TOKEN" not in env
+    assert not any(k.startswith("ANTHROPIC_") for k in env)
+    assert env["CLAUDE_CODE_MAX_RETRIES"] == "2"
+    assert env["DISABLE_AUTOUPDATER"] == env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
 
 
 @pytest.mark.parametrize(
-    "text", ['{"name": "rice"}', '{"name": "rice", "kcal": "lots"}', "not json", ""]
+    "structured",
+    [{"name": "rice"}, {"name": "rice", "kcal": "lots"}, None, "not an object"],
 )
-async def test_schema_mismatch_is_typed_error(text: str) -> None:
+async def test_structured_output_is_revalidated(tmp_path: Path, structured: Any) -> None:
     with pytest.raises(SchemaMismatchError):
-        await _complete(_client(_reply(_message(text))))
+        await _complete(fake_cli(tmp_path, result(structured)))
 
 
-async def test_refusal_is_typed_error() -> None:
-    body = _message(
-        "", "refusal", stop_details={"type": "refusal", "category": "cyber", "explanation": None}
-    )
-    with pytest.raises(RefusalError) as exc:
-        await _complete(_client(_reply(body)))
-    assert exc.value.category == "cyber"
+async def test_structured_output_retries_exhausted_is_schema_error(tmp_path: Path) -> None:
+    event = result(None, subtype="error_max_structured_output_retries", is_error=True)
+    with pytest.raises(SchemaMismatchError):
+        await _complete(fake_cli(tmp_path, event, exit_code=1))
 
 
-async def test_max_tokens_is_typed_error_even_if_prefix_parses() -> None:
+async def test_refusal_is_typed_error(tmp_path: Path) -> None:
+    with pytest.raises(RefusalError):
+        await _complete(fake_cli(tmp_path, result(None, stop_reason="refusal")))
+
+
+async def test_max_tokens_is_typed_error(tmp_path: Path) -> None:
     with pytest.raises(MaxTokensError):
-        await _complete(_client(_reply(_message('{"name": "rice", "kcal": 2', "max_tokens"))))
+        await _complete(fake_cli(tmp_path, result(None, stop_reason="max_tokens")))
 
 
-async def test_other_stop_reason_is_typed_error() -> None:
-    with pytest.raises(UnexpectedStopError):
-        await _complete(_client(_reply(_message("{}", "pause_turn"))))
+def _api_error(status: int | None, error: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    assistant = {"type": "assistant", "error": error, "message": {"content": []}}
+    return assistant, result(
+        None, is_error=True, api_error_status=status, result=f"API Error: {status} {TOKEN}"
+    )
 
 
-@pytest.mark.parametrize("status", [429, 500, 529])
-async def test_retries_transient_errors(status: int) -> None:
-    calls: list[int] = []
+@pytest.mark.parametrize(
+    ("status", "error", "expected"),
+    [
+        (401, "authentication_failed", ModelAuthError),
+        (None, "authentication_failed", ModelAuthError),  # no credential at all
+        (403, "unknown", ModelAuthError),
+        (429, "rate_limit", ModelQuotaError),
+        (None, "billing_error", ModelQuotaError),
+        (529, "server_error", ModelAPIError),
+    ],
+)
+async def test_api_errors_are_typed(
+    tmp_path: Path, status: int | None, error: str, expected: type[ModelError]
+) -> None:
+    with pytest.raises(expected) as exc:
+        await _complete(fake_cli(tmp_path, *_api_error(status, error), exit_code=1))
+    assert type(exc.value) is expected
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        calls.append(1)
-        if len(calls) < 3:
-            return httpx2.Response(
-                status,
-                headers={"retry-after-ms": "1"},
-                json={"type": "error", "error": {"type": "overloaded_error", "message": "busy"}},
-            )
-        return httpx2.Response(200, json=_message('{"name": "rice", "kcal": 1}'))
 
-    meal = await _complete(_client(handler, max_retries=2))
-    assert meal.kcal == 1
-    assert len(calls) == 3
+async def test_rejected_rate_limit_event_is_quota_error(tmp_path: Path) -> None:
+    limit = {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}}
+    event = result(None, is_error=True, api_error_status=None)
+    with pytest.raises(ModelQuotaError):
+        await _complete(fake_cli(tmp_path, limit, event, exit_code=1))
 
 
-async def test_api_error_after_retries_is_typed() -> None:
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(
-            400,
-            json={"type": "error", "error": {"type": "invalid_request_error", "message": "bad"}},
+@pytest.mark.parametrize(
+    ("raw", "exit_code"),
+    [("", 2), ("error: unknown option '--safe-mode'\n", 1), ('{"type": "result"}\n', 0)],
+)
+async def test_missing_or_malformed_result_is_typed(
+    tmp_path: Path, raw: str, exit_code: int
+) -> None:
+    with pytest.raises(ModelError):
+        await _complete(fake_cli(tmp_path, raw=raw, exit_code=exit_code))
+
+
+async def test_nonzero_exit_after_success_is_api_error(tmp_path: Path) -> None:
+    with pytest.raises(ModelAPIError):
+        await _complete(fake_cli(tmp_path, result({"name": "rice", "kcal": 1}), exit_code=3))
+
+
+async def test_cli_not_startable_is_api_error(tmp_path: Path) -> None:
+    cli = fake_cli(tmp_path)
+    cli.client._executable = tmp_path / "missing"
+    with pytest.raises(ModelAPIError, match="FileNotFoundError"):
+        await _complete(cli)
+
+
+async def test_oversized_output_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(model_mod, "MAX_STDOUT_BYTES", 100)
+    with pytest.raises(SchemaMismatchError, match="exceeded"):
+        await _complete(fake_cli(tmp_path, raw="x" * 1000 + "\n"))
+
+
+async def test_early_exit_without_reading_stdin_is_reported(tmp_path: Path) -> None:
+    cli = fake_cli(tmp_path, read_stdin=False, exit_code=1)
+    with pytest.raises(ModelAPIError, match="without a result"):
+        await cli.client.complete(
+            Meal, model="m", system="s", prompt="p", images=[Image("image/png", b"x" * 2_000_000)]
         )
 
-    with pytest.raises(ModelAPIError) as exc:
-        await _complete(_client(handler))
-    assert isinstance(exc.value.__cause__, anthropic.BadRequestError)
+
+async def test_timeout_kills_the_process_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(model_mod, "CALL_TIMEOUT_S", 0.5)
+    cli = fake_cli(tmp_path, sleep_s=300, spawn_child=True)
+    with pytest.raises(ModelTimeoutError):
+        await _complete(cli)
+    rec = cli.record()
+    assert not _alive(rec["pid"])
+    await _wait_dead(rec["child_pid"])
+    failed = next(r for r in caplog.records if r.getMessage() == "model.call_failed")
+    assert failed.error == "ModelTimeoutError"  # type: ignore[attr-defined]
 
 
-async def test_real_client_cannot_reach_network() -> None:
-    client = AnthropicModelClient(anthropic.AsyncAnthropic(api_key="sk-ant-fake", max_retries=0))
-    with pytest.raises(ModelAPIError) as exc:
-        await _complete(client)
-    assert NetworkBlockedError.__name__ in repr(exc.value.__cause__.__cause__)  # type: ignore[union-attr]
+async def test_cancel_kills_the_process_group(tmp_path: Path) -> None:
+    cli = fake_cli(tmp_path, sleep_s=300, spawn_child=True)
+    task = asyncio.create_task(_complete(cli))
+    for _ in range(400):
+        if cli.record_file.exists() and "stdin" in cli.record():
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    rec = cli.record()
+    assert not _alive(rec["pid"])
+    await _wait_dead(rec["child_pid"])
 
 
-def test_build_anthropic_uses_secret() -> None:
-    sdk = build_anthropic(SecretStr("sk-ant-fake"))
-    assert sdk.api_key == "sk-ant-fake"
-    assert sdk.max_retries == MAX_RETRIES == 2
-    assert sdk.timeout == REQUEST_TIMEOUT
-    assert isinstance(sdk.timeout, anthropic.Timeout)
-    assert sdk.timeout.read == 60.0
-    assert sdk.timeout.connect == 5.0
+async def _wait_dead(pid: int) -> None:
+    # The grandchild is reparented to init, which reaps it shortly after SIGKILL.
+    for _ in range(200):
+        if not _alive(pid):
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"pid {pid} survived the process-group kill")
 
 
-def test_worst_case_budget_covers_every_attempt_and_backoff() -> None:
-    # 3 attempts x (5 pool + 5 connect + 5 write + 60 read) + 0.5 s + 1.0 s backoff
-    assert WORST_CASE_S == 226.5
+async def test_token_never_reaches_errors_or_logs(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The fake echoes the token on stderr and in the CLI's error text.
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(ModelAuthError) as exc:
+        await _complete(fake_cli(tmp_path, *_api_error(401, "authentication_failed"), exit_code=1))
+    rendered = str(exc.value) + repr(exc.value) + repr(exc.value.__cause__) + caplog.text
+    assert TOKEN not in rendered
 
 
-def test_backoff_mirror_matches_sdk() -> None:
-    from anthropic import _constants  # noqa: PLC0415
-
-    assert _constants.INITIAL_RETRY_DELAY == SDK_INITIAL_RETRY_DELAY_S
-    assert _constants.MAX_RETRY_DELAY == SDK_MAX_RETRY_DELAY_S
-
-
-def test_max_tokens_sized_for_structured_output() -> None:
-    assert DEFAULT_MAX_TOKENS == 1024
+def test_worst_case_budget_is_the_hard_call_timeout() -> None:
+    # 3 attempts x 60 s + 20 s start-up/backoff, then SIGKILL and reap.
+    assert CALL_TIMEOUT_S == 200
+    assert WORST_CASE_S == 205

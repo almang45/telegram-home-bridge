@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+import shutil
 import signal
 import sys
+from pathlib import Path
 
 from telegram import Bot
 from telegram.error import InvalidToken
@@ -11,7 +13,7 @@ from telegram.error import InvalidToken
 from bridge.core.bridge import Bridge
 from bridge.core.config import AppConfig, ConfigError, Settings, load_config, load_settings
 from bridge.core.logging import configure_logging
-from bridge.core.model import AnthropicModelClient, ModelClient, build_anthropic
+from bridge.core.model import ClaudeCliModelClient, ModelClient
 from bridge.core.poller import Poller
 from bridge.core.router import Router
 from bridge.core.telegram_api import PtbTelegram, TelegramAPI
@@ -25,6 +27,8 @@ log = logging.getLogger(__name__)
 EXIT_CONFIG = 78
 EXIT_RUNTIME = 1
 PROCESSED_RETENTION_DAYS = 7
+# The CLI's config dir and HOME, kept apart from any user's Claude Code config.
+CLAUDE_HOME = "claude"
 
 
 async def run(
@@ -53,13 +57,15 @@ async def run(
         log.info("bridge stopped")
 
 
-async def serve(settings: Settings, config: AppConfig) -> None:
+async def serve(settings: Settings, config: AppConfig, claude: Path) -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     bot = Bot(settings.telegram_bot_token.get_secret_value())
-    model = AnthropicModelClient(build_anthropic(settings.anthropic_api_key))
+    model = ClaudeCliModelClient(
+        claude, settings.claude_code_oauth_token, settings.bridge_data_dir / CLAUDE_HOME
+    )
     async with bot:
         await run(settings, config, PtbTelegram(bot), model, stop)
 
@@ -82,11 +88,15 @@ def main() -> None:
     configure_logging(
         secrets=(
             settings.telegram_bot_token.get_secret_value(),
-            settings.anthropic_api_key.get_secret_value(),
+            settings.claude_code_oauth_token.get_secret_value(),
         )
     )
+    claude = shutil.which("claude")
+    if claude is None:
+        log.critical("config invalid", extra={"error": "claude CLI not found on PATH"})
+        sys.exit(EXIT_CONFIG)
     try:
-        asyncio.run(serve(settings, config))
+        asyncio.run(serve(settings, config, Path(claude)))
     except ConfigError as exc:
         # Handlers validate their own options while the router is built.
         log.critical("config invalid", extra={"error": str(exc)})

@@ -1,8 +1,6 @@
-import json
 from pathlib import Path
 from typing import Any
 
-import anthropic
 import pytest
 
 from bridge.core.config import ConfigError
@@ -22,8 +20,8 @@ from bridge.handlers.calorie.estimate import (
     estimate_schema,
     one_line,
 )
+from tests.fake_cli import fake_cli, result
 from tests.fakes import ScriptedModel, group, make_config
-from tests.test_model import _client, _message, _reply
 
 SCHEMA = estimate_schema(("log_meal",))
 
@@ -52,7 +50,7 @@ def payload(**overrides: Any) -> dict[str, Any]:
 
 
 def test_intent_is_a_closed_enum_in_the_request_schema() -> None:
-    schema = anthropic.transform_schema(SCHEMA)
+    schema = SCHEMA.model_json_schema()
     assert schema["properties"]["intent"]["enum"] == ["log_meal", OUT_OF_SCOPE]
     assert set(schema["required"]) >= {"intent", "items", "total_kcal", "confidence"}
 
@@ -68,20 +66,21 @@ def test_intent_is_a_closed_enum_in_the_request_schema() -> None:
         payload(extra="x"),
     ],
 )
-async def test_invalid_response_is_a_typed_error(body: dict[str, Any]) -> None:
-    client = _client(_reply(_message(json.dumps(body))))
+async def test_invalid_response_is_a_typed_error(tmp_path: Path, body: dict[str, Any]) -> None:
+    client = fake_cli(tmp_path, result(body)).client
     with pytest.raises(SchemaMismatchError):
         await estimate(client, model_id="m", schema=SCHEMA, text="x")
 
 
-async def test_non_json_response_is_a_typed_error() -> None:
-    client = _client(_reply(_message("Sure! Nasi goreng is about 600 kcal.")))
+async def test_free_text_response_is_a_typed_error(tmp_path: Path) -> None:
+    # Free model text never reaches Telegram: without structured output there is no estimate.
+    client = fake_cli(tmp_path, result(None, result="Sure! Nasi goreng is about 600 kcal.")).client
     with pytest.raises(SchemaMismatchError):
         await estimate(client, model_id="m", schema=SCHEMA, text="x")
 
 
-async def test_valid_response_through_the_real_client() -> None:
-    client = _client(_reply(_message(json.dumps(payload()))))
+async def test_valid_response_through_the_real_client(tmp_path: Path) -> None:
+    client = fake_cli(tmp_path, result(payload())).client
     got = await estimate(client, model_id="m", schema=SCHEMA, text="x")
     assert got.intent == "log_meal"
     assert got.items[0].portion_g == 200
