@@ -1,0 +1,272 @@
+import asyncio
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from telegram import Update
+
+from bridge.core import bridge as bridge_mod
+from bridge.core.bridge import Bridge
+from bridge.core.router import Router
+from bridge.storage.core_repo import CoreRepository
+from tests.fakes import (
+    GROUP_A,
+    GROUP_B,
+    FakeModelClient,
+    FakeTelegram,
+    GateHandler,
+    callback_update,
+    group,
+    make_config,
+    make_update,
+)
+from tests.fakes import REGISTRY as TEST_REGISTRY
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@dataclass
+class Env:
+    bridge: Bridge
+    tg: FakeTelegram
+    model: FakeModelClient
+    router: Router
+    clock: Clock
+
+    async def feed(self, *updates: Any) -> None:
+        await self.bridge.receive(list(updates), updates[-1].update_id + 1)
+        await asyncio.wait_for(self.bridge.join(), timeout=2)
+
+
+def build(tmp_path: Path, repo: CoreRepository, groups: list[dict[str, Any]], **top: Any) -> Env:
+    config = make_config(tmp_path, groups, **top)
+    model = FakeModelClient()
+    router = Router.build(config, TEST_REGISTRY, model, repo, tmp_path)
+    tg = FakeTelegram()
+    clock = Clock()
+    return Env(Bridge(tg, router, repo, config, clock), tg, model, router, clock)
+
+
+def gate(env: Env, chat_id: int, thread_id: int | None = None) -> GateHandler:
+    route = env.router.resolve(chat_id, thread_id)
+    assert route is not None
+    assert isinstance(route.handler, GateHandler)
+    return route.handler
+
+
+async def test_echo_end_to_end(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A)])
+    await env.feed(make_update(1, text="hello"))
+    assert env.tg.sent == [(GROUP_A, None, "hello")]
+    assert core_repo.is_processed(1)
+    assert core_repo.pending() == []
+    assert core_repo.get_offset() == 2
+
+
+async def test_groups_with_different_handlers_are_isolated(
+    tmp_path: Path, core_repo: CoreRepository, caplog: pytest.LogCaptureFixture
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A), group("b", GROUP_B, "boom")])
+    await env.feed(
+        make_update(1, chat_id=GROUP_B, text="x"),
+        make_update(2, chat_id=GROUP_A, text="a1"),
+        make_update(3, chat_id=GROUP_B, text="y"),
+        make_update(4, chat_id=GROUP_A, text="a2"),
+    )
+    assert env.tg.texts(GROUP_A) == ["a1", "a2"]
+    assert env.tg.texts(GROUP_B) == [bridge_mod.FAILED_TEXT] * 2
+    failures = [r for r in caplog.records if r.getMessage() == "handler.failed"]
+    assert len(failures) == 2
+    assert failures[0].exc_info is not None
+    assert all(core_repo.is_processed(i) for i in range(1, 5))
+
+
+async def test_topic_routes_to_its_own_handler(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(
+        tmp_path,
+        core_repo,
+        [group("chat", GROUP_A, "echo"), group("topic", GROUP_A, "boom", thread_id=7)],
+    )
+    await env.feed(make_update(1, thread_id=7, text="t"), make_update(2, thread_id=8, text="other"))
+    assert env.tg.sent == [
+        (GROUP_A, 7, bridge_mod.FAILED_TEXT),
+        (GROUP_A, 8, "other"),
+    ]
+
+
+async def test_callback_is_answered_and_routed(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A)])
+    await env.feed(callback_update(1))
+    assert env.tg.answered == ["cb1"]
+    assert env.tg.texts() == ["callback: yes"]
+
+
+async def test_unsupported_update_is_completed(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A)])
+    post = {"message_id": 1, "date": 1, "chat": {"id": -7, "type": "channel"}, "text": "x"}
+    poll = Update.de_json({"update_id": 1, "channel_post": post}, None)
+    await env.feed(poll)
+    assert core_repo.is_processed(1)
+    assert env.tg.sent == []
+
+
+# --- queues and limits (#12) ---
+
+
+async def test_same_chat_is_serial_in_send_order(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")])
+    handler = gate(env, GROUP_A)
+    handler.delays = {"": 0.0}
+    first, second = make_update(1, photo=True, text=None), make_update(2, photo=True, text=None)
+    handler.delays = {}
+    handler.release.set()
+    await env.feed(first, second)
+    assert env.tg.sent == [(GROUP_A, None, "photo received")] * 2
+    assert handler.started == [None, None]
+
+
+async def test_slow_first_photo_still_answered_first(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")])
+    handler = gate(env, GROUP_A)
+    handler.delays = {"slow": 0.05, "fast": 0.0}
+    await env.feed(make_update(1, text="slow"), make_update(2, text="fast"))
+    assert env.tg.texts() == ["slow", "fast"]
+
+
+async def test_groups_run_in_parallel(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate"), group("b", GROUP_B)])
+    await env.bridge.receive(
+        [make_update(1, text="blocked"), make_update(2, chat_id=GROUP_B, text="b")], 3
+    )
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert env.tg.texts() == ["b"]
+    gate(env, GROUP_A).release.set()
+    await env.bridge.join()
+    assert env.tg.texts() == ["b", "blocked"]
+
+
+async def test_timeout_cancels_and_replies(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(
+        tmp_path, core_repo, [group("a", GROUP_A, "gate")], limits={"message_timeout_s": 0.02}
+    )
+    gate(env, GROUP_A).delays = {"ok": 0.0}
+    await env.feed(make_update(1, text="stuck"), make_update(2, text="ok"))
+    assert env.tg.texts() == [bridge_mod.TIMEOUT_TEXT, "ok"]
+    assert core_repo.is_processed(1)
+
+
+async def test_queue_full_rejects_with_reply(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")], limits={"queue_size": 1})
+    await env.bridge.receive([make_update(1, text="m1")], 2)
+    await asyncio.sleep(0)  # worker takes m1, queue is empty again
+    await env.bridge.receive([make_update(2, text="m2"), make_update(3, text="m3")], 4)
+    assert env.tg.texts() == [bridge_mod.BUSY_TEXT]
+    gate(env, GROUP_A).release.set()
+    await env.bridge.join()
+    assert env.tg.texts() == [bridge_mod.BUSY_TEXT, "m1", "m2"]
+    assert core_repo.is_processed(3)
+
+
+async def test_user_rate_limit_replies_once_then_silent(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(
+        tmp_path,
+        core_repo,
+        [group("a", GROUP_A, "model")],
+        limits={"user_burst": 2, "user_per_minute": 1},
+    )
+    await env.feed(*(make_update(i, text=f"m{i}") for i in range(1, 5)))
+    # The notice is sent at intake, ahead of queued replies.
+    assert sorted(env.tg.texts()) == sorted(["model:m1", "model:m2", bridge_mod.RATE_TEXT])
+    assert env.model.calls == ["m1", "m2"]
+    env.clock.now += 60
+    await env.feed(make_update(5, text="m5"), make_update(6, text="m6"))
+    assert sorted(env.tg.texts()[3:]) == sorted(["model:m5", bridge_mod.RATE_TEXT])
+    assert env.model.calls == ["m1", "m2", "m5"]
+
+
+async def test_daily_cap_replies_once_and_stops_model_calls(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(
+        tmp_path, core_repo, [group("a", GROUP_A, "model")], limits={"daily_model_calls": 1}
+    )
+    await env.feed(*(make_update(i, text=f"m{i}") for i in range(1, 4)))
+    assert env.model.calls == ["m1"]
+    assert env.tg.texts() == ["model:m1", bridge_mod.DAILY_TEXT]
+
+
+# --- idempotency (#9) and shutdown (#14) ---
+
+
+async def test_redelivered_update_is_not_answered_twice(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A)])
+    await env.feed(make_update(1, text="once"))
+    restarted = build(tmp_path, core_repo, [group("a", GROUP_A)])
+    await restarted.feed(make_update(1, text="once"))
+    assert await restarted.bridge.replay_pending() == 0
+    assert env.tg.texts() + restarted.tg.texts() == ["once"]
+
+
+async def test_restart_mid_processing_answers_exactly_once(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")])
+    await env.bridge.receive([make_update(1, text="m1"), make_update(2, text="m2")], 3)
+    await asyncio.sleep(0)
+    assert not await env.bridge.drain(grace_s=0.01)  # stop arrives while m1 is in the handler
+    assert env.tg.sent == []
+    assert [uid for uid, _ in core_repo.pending()] == [1, 2]
+    assert json.loads(core_repo.pending()[0][1])["update_id"] == 1
+
+    restarted = build(tmp_path, core_repo, [group("a", GROUP_A)])
+    assert await restarted.bridge.replay_pending() == 2
+    await restarted.bridge.join()
+    assert restarted.tg.texts() == ["m1", "m2"]
+    assert core_repo.pending() == []
+
+
+async def test_drain_waits_for_in_flight_message(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "gate")])
+    gate(env, GROUP_A).delays = {"m1": 0.02}
+    await env.bridge.receive([make_update(1, text="m1")], 2)
+    assert await env.bridge.drain(grace_s=1)
+    assert env.tg.texts() == ["m1"]
+    assert core_repo.pending() == []
+
+
+async def test_worker_survives_storage_error(
+    tmp_path: Path,
+    core_repo: CoreRepository,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A)])
+    real = core_repo.complete
+    calls: list[int] = []
+
+    def flaky(update_id: int) -> bool:
+        calls.append(update_id)
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return real(update_id)
+
+    monkeypatch.setattr(core_repo, "complete", flaky)
+    await env.feed(make_update(1, text="lost"), make_update(2, text="ok"))
+    assert env.tg.texts() == ["ok"]
+    assert any(r.getMessage() == "worker.job_failed" for r in caplog.records)
+    assert [uid for uid, _ in core_repo.pending()] == [1]
