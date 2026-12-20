@@ -171,13 +171,13 @@ def test_build_anthropic_uses_secret() -> None:
     assert sdk.max_retries == MAX_RETRIES == 2
     assert sdk.timeout == REQUEST_TIMEOUT
     assert isinstance(sdk.timeout, anthropic.Timeout)
-    assert sdk.timeout.read == 40.0
+    assert sdk.timeout.read == 60.0
     assert sdk.timeout.connect == 5.0
 
 
 def test_worst_case_budget_covers_every_attempt_and_backoff() -> None:
-    # 3 attempts x (5 pool + 5 connect + 5 write + 40 read) + 0.5 s + 1.0 s backoff
-    assert WORST_CASE_S == 166.5
+    # 3 attempts x (5 pool + 5 connect + 5 write + 60 read) + 0.5 s + 1.0 s backoff
+    assert WORST_CASE_S == 226.5
 
 
 def test_backoff_mirror_matches_sdk() -> None:
@@ -188,4 +188,4 @@ def test_backoff_mirror_matches_sdk() -> None:
 
 
 def test_max_tokens_sized_for_structured_output() -> None:
-    assert DEFAULT_MAX_TOKENS <= 4096
+    assert DEFAULT_MAX_TOKENS == 1024

@@ -18,11 +18,12 @@ from pydantic import BaseModel, SecretStr, ValidationError
 
 log = logging.getLogger(__name__)
 
-# Structured replies are small, so one attempt must finish well inside the read timeout.
-REQUEST_TIMEOUT = anthropic.Timeout(connect=5.0, read=40.0, write=5.0, pool=5.0)
+# Non-streaming: read bounds the whole generation. 1024 tokens of structured output at
+# ~40 tok/s is ~25 s, well inside 60 s.
+REQUEST_TIMEOUT = anthropic.Timeout(connect=5.0, read=60.0, write=5.0, pool=5.0)
 # The SDK retries 408/409/429/5xx (529 overloaded included) with exponential backoff and jitter.
 MAX_RETRIES = 2
-DEFAULT_MAX_TOKENS = 2048
+DEFAULT_MAX_TOKENS = 1024
 # Mirrors the SDK's backoff (anthropic._constants); a test pins the values.
 SDK_INITIAL_RETRY_DELAY_S = 0.5
 SDK_MAX_RETRY_DELAY_S = 8.0

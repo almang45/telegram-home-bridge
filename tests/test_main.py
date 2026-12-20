@@ -110,6 +110,12 @@ def test_empty_token_exits_with_config_code(
     env: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "")
+
+    async def serve_reached(*args: object) -> None:
+        raise AssertionError("an empty token must fail before serving")
+
+    # Without validation main() would serve until a signal; fail fast instead of hanging.
+    monkeypatch.setattr(bridge_main, "serve", serve_reached)
     with pytest.raises(SystemExit) as exc:
         bridge_main.main()
     assert exc.value.code == bridge_main.EXIT_CONFIG
