@@ -55,7 +55,7 @@ class Bridge:
         self._rate_notice = Throttle()
         self._daily_notice = Throttle()
         # Supergroups migrated from a configured group: never left, never routed until configured.
-        self._migrated: set[int] = set()
+        self._migrated = repo.migrated_chats()
         self._queues: dict[tuple[int, int | None], asyncio.Queue[_Job]] = {}
         self._workers: dict[tuple[int, int | None], asyncio.Task[None]] = {}
         self._draining = False
@@ -160,6 +160,7 @@ class Bridge:
             return
         if self._router.knows_chat(old_chat_id):
             self._migrated.add(new_chat_id)
+            self._repo.add_migrated_chat(new_chat_id, old_chat_id)
         # Never leave here: the new supergroup is the operator's own group under a new id.
         log.warning(
             "chat.migrated",

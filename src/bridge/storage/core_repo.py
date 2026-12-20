@@ -119,6 +119,15 @@ class CoreRepository:
         )
         return cur.rowcount
 
+    def add_migrated_chat(self, new_chat_id: int, old_chat_id: int) -> None:
+        self._conn.execute(
+            "INSERT OR IGNORE INTO migrated_chats (new_chat_id, old_chat_id) VALUES (?, ?)",
+            (new_chat_id, old_chat_id),
+        )
+
+    def migrated_chats(self) -> set[int]:
+        return {int(r[0]) for r in self._conn.execute("SELECT new_chat_id FROM migrated_chats")}
+
     def model_calls(self, group: str, day: str) -> int:
         row = self._conn.execute(
             "SELECT calls FROM model_calls WHERE group_name = ? AND day = ?", (group, day)

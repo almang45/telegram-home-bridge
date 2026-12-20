@@ -29,7 +29,8 @@ the calorie (M2) and inventory (M5) handlers do not exist yet.
 2. Allowlist: unknown chats are dropped (the bot leaves unknown groups), unknown users and private
    chats from non-admins are dropped, all logged at WARNING without replying.
    A group upgraded to a supergroup gets a new chat id: the bot stays, logs `chat.migrated` with
-   `old_chat_id`/`new_chat_id` at WARNING, and ignores the new id until `groups.yaml` lists it.
+   `old_chat_id`/`new_chat_id` at WARNING, and ignores the new id until `groups.yaml` lists it. The new id is stored in
+   `core.db` (`migrated_chats`), so a restart before the config is updated does not make it leave.
 3. Per-user token bucket for live traffic only (backlog from downtime and replayed inbox entries
    are never rate limited), then one serial queue per `(chat_id, thread_id)`; chats run in parallel.
    A full queue makes intake wait instead of dropping, so Telegram keeps holding later updates.

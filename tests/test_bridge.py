@@ -224,6 +224,18 @@ async def test_group_to_supergroup_migration_never_leaves(
     assert all(core_repo.is_processed(i) for i in (1, 2, 3))
 
 
+async def test_migrated_supergroup_is_not_left_after_restart(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "model")])
+    await env.feed(_from_group(1))
+    restarted = build(tmp_path, core_repo, [group("a", GROUP_A, "model")])
+    await restarted.feed(make_update(2, chat_id=NEW_SUPERGROUP, text="after restart"))
+    assert restarted.tg.left == []
+    assert restarted.tg.sent == []
+    assert restarted.model.calls == []
+
+
 async def test_migrated_supergroup_routes_once_configured(
     tmp_path: Path, core_repo: CoreRepository
 ) -> None:
