@@ -144,6 +144,13 @@ addressed to another bot (`/today@other_bot`) is ignored.
 Preset names are 1-32 characters of `a-z`, `0-9`, `-` and `_` (case is folded). Totals count
 saved meals and pending ones whose reply reached the chat, as in "Hari ini".
 
+### Accuracy evaluation
+
+`make eval SET=eval/<set> [MODEL=...]` runs the estimate on a set of your own photos with
+reference values and prints the error table; each run is saved per model and prompt version.
+Offline only (real model calls), never in CI; photos and results are git-ignored. Format and
+options: [eval/README.md](eval/README.md).
+
 ## Local development
 
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.12.
