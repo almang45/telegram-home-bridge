@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from pathlib import Path
 
@@ -126,3 +127,14 @@ def test_model_call_counter(core_repo: CoreRepository) -> None:
     assert core_repo.add_model_call("g", "2026-12-20") == 1
     assert core_repo.add_model_call("g", "2026-12-20") == 2
     assert core_repo.model_calls("g", "2026-12-21") == 0
+
+
+def test_completed_message_text_is_not_left_on_disk(tmp_path: Path) -> None:
+    repo = CoreRepository.open(tmp_path)
+    marker = "secret-meal-text-7f3a"
+    repo.stash([(1, json.dumps({"text": marker}))], 2)
+    assert repo.complete(1)
+    files = [tmp_path / name for name in ("core.db", "core.db-wal")]
+    assert all(marker.encode() not in f.read_bytes() for f in files if f.exists())
+    assert repo._conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
+    repo.close()

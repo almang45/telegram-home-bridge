@@ -1,5 +1,6 @@
 """core.db access: Telegram polling offset and processed update ids."""
 
+import logging
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -10,10 +11,14 @@ from bridge.storage.db import MIGRATIONS_DIR, open_db
 CORE_MIGRATIONS = MIGRATIONS_DIR / "core"
 CORE_DB = "core.db"
 
+log = logging.getLogger(__name__)
+
 
 class CoreRepository:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
+        # The inbox holds message text: zero it on delete instead of leaving it in free pages.
+        self._conn.execute("PRAGMA secure_delete=ON")
 
     @classmethod
     def open(cls, data_dir: Path) -> "CoreRepository":
@@ -72,7 +77,15 @@ class CoreRepository:
         """Move the update from inbox to processed_updates; False when it was already done."""
         with self._tx():
             self._conn.execute("DELETE FROM inbox WHERE update_id = ?", (update_id,))
-            return self.mark_processed(update_id)
+            fresh = self.mark_processed(update_id)
+        self._checkpoint()
+        return fresh
+
+    def _checkpoint(self) -> None:
+        # The WAL still holds the inserted text until it is copied back and truncated.
+        busy, _, _ = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            log.warning("storage.checkpoint_busy")
 
     def get_offset(self) -> int | None:
         row = self._conn.execute("SELECT next_offset FROM poll_state WHERE id = 1").fetchone()
