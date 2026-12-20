@@ -58,14 +58,15 @@ def test_invalid_config_names_the_field(tmp_path: Path, data: object, field: str
 
 def test_message_timeout_must_cover_model_worst_case(tmp_path: Path) -> None:
     config = _load(tmp_path, {"groups": [_group()]})
-    assert config.limits.message_timeout_s >= WORST_CASE_S
+    # Headroom for one photo download before the model call.
+    assert config.limits.message_timeout_s >= WORST_CASE_S + 30
     with pytest.raises(ConfigError, match=r"limits\.message_timeout_s"):
         _load(tmp_path, {"limits": {"message_timeout_s": 120}, "groups": [_group()]})
 
 
 @pytest.mark.parametrize(
     ("limits", "grace"),
-    [({}, 180), ({"message_timeout_s": 200}, 200), ({"shutdown_grace_s": 30}, 30)],
+    [({}, 270), ({"message_timeout_s": 300}, 300), ({"shutdown_grace_s": 30}, 30)],
 )
 def test_shutdown_grace_defaults_to_message_timeout(
     tmp_path: Path, limits: dict[str, float], grace: float

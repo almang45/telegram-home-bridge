@@ -25,7 +25,8 @@ from bridge.core.model import WORST_CASE_S
 from bridge.storage.core_repo import CORE_DB
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
-DEFAULT_MESSAGE_TIMEOUT_S = 180.0
+# Model worst case (226.5 s) plus headroom for downloading one photo before the call.
+DEFAULT_MESSAGE_TIMEOUT_S = 270.0
 _CORE_DB_FILES = frozenset(CORE_DB + suffix for suffix in ("", "-wal", "-shm", "-journal"))
 
 
