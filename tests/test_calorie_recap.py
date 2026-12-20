@@ -1,6 +1,7 @@
 """#23: the daily recap, sent once per day at the group's local time, also after downtime."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -194,6 +195,19 @@ async def test_first_run_marks_the_due_day_sent_instead_of_sending_it(tmp_path: 
     # The next due day goes out as usual.
     env.clock.now = (EVENING + timedelta(days=1)).astimezone(UTC)
     assert "Sen 21/12" in delivered(await env.handler.recap()).text
+
+
+async def test_recap_leaves_out_users_no_longer_allowed(tmp_path: Path) -> None:
+    env = recap_env(tmp_path)
+    await log(env, 1)
+    await log(env, 2, user_id=BOB, name="Budi")
+    deps = env.handler._deps
+    group = deps.group.model_copy(update={"allowed_users": (ALICE,)})
+    env.handler._deps = replace(deps, group=group)
+    lines = delivered(await env.handler.recap()).text.splitlines()
+    assert [line for line in lines if line.startswith("•")] == [
+        "• Ani: 500 / 2.000 kkal (sisa 1.500 kkal), 1 catatan"
+    ]
 
 
 async def test_recap_is_sent_once_by_the_scheduler_across_a_restart(

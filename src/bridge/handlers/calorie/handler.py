@@ -484,7 +484,8 @@ class CalorieHandler:
             return []
         if self._repo.recap_sent(day):
             return []
-        users = self._repo.users()
+        allowed = set(self._deps.group.allowed_users)
+        users = [u for u in self._repo.users() if u.telegram_id in allowed]
         if not users:
             return []
         per_user = [

@@ -113,7 +113,7 @@ A group with `handler: calorie` logs meals per person from a photo, an album or 
 ### Daily recap
 
 At `calorie.recap_at` (default `"21:00"`, the group's `tz`; `null` turns it off) the bot posts
-one message to the group: per user the day's total against their target (sisa/lebih), macros
+one message to the group: per user still in `allowed_users` the day's total against their target (sisa/lebih), macros
 and the number of meals; a user without meals gets a one-line reminder, and a day nobody logged
 gets a short reminder instead of an empty recap. No model call. The job checks every minute
 for the latest due day (today after `recap_at`, else yesterday) and records it in `recaps`
