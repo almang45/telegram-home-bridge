@@ -92,18 +92,19 @@ def cal_group(**extra: Any) -> dict[str, Any]:
     return group("cal", GROUP_A, "calorie", **(opts | extra))
 
 
+def build_env(tmp_path: Path, *responses: Any, **extra: Any) -> Env:
+    config = make_config(tmp_path, [cal_group(**extra)])
+    model = ScriptedModel(*responses)
+    tg = FakeTelegram()
+    tg.files = {f"mid{i}": jpeg() for i in range(1, 30)}
+    clock = Clock()
+    deps = HandlerDeps(config.groups[0], config, model, tmp_path, tg, tg.bot_username)
+    return Env(CalorieHandler(deps, now=clock), model, tg, clock, tmp_path / "cal.db")
+
+
 @pytest.fixture
 def make_env(tmp_path: Path) -> Callable[..., Env]:
-    def make(*responses: Any, **extra: Any) -> Env:
-        config = make_config(tmp_path, [cal_group(**extra)])
-        model = ScriptedModel(*responses)
-        tg = FakeTelegram()
-        tg.files = {f"mid{i}": jpeg() for i in range(1, 30)}
-        clock = Clock()
-        deps = HandlerDeps(config.groups[0], config, model, tmp_path, tg)
-        return Env(CalorieHandler(deps, now=clock), model, tg, clock, tmp_path / "cal.db")
-
-    return make
+    return lambda *responses, **extra: build_env(tmp_path, *responses, **extra)
 
 
 def photo(
@@ -452,7 +453,7 @@ async def test_empty_message_is_ignored(make_env: Callable[..., Env], body: str 
 
 async def test_command_gets_fixed_reply_without_model_call(make_env: Callable[..., Env]) -> None:
     env = make_env()
-    assert await env.handler.handle_message(text(1, "/start@bot")) == [
+    assert await env.handler.handle_message(text(1, "/start@family_bot")) == [
         Reply(render.OUT_OF_SCOPE_TEXT, 10)
     ]
     assert env.model.calls == []

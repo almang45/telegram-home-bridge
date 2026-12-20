@@ -69,6 +69,24 @@ def test_reply_thread_in_plain_group_is_ignored() -> None:
     assert inc.thread_id is None
 
 
+def test_reply_keeps_the_replied_message_id() -> None:
+    inc = from_update(make_update(3, reply_to=7))
+    assert inc is not None
+    assert inc.reply_to_message_id == 7
+    plain = from_update(make_update(4))
+    assert plain is not None
+    assert plain.reply_to_message_id is None
+
+
+def test_topic_root_is_not_a_reply() -> None:
+    inc = from_update(make_update(3, thread_id=9, reply_to=9))
+    assert inc is not None
+    assert inc.reply_to_message_id is None
+    real = from_update(make_update(4, thread_id=9, reply_to=12))
+    assert real is not None
+    assert real.reply_to_message_id == 12
+
+
 def test_callback() -> None:
     inc = from_update(callback_update(4))
     assert inc is not None

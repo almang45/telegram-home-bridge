@@ -7,12 +7,14 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from bridge.storage.calorie_repo import (
+    CALORIE_MIGRATIONS,
     CalorieRepository,
     DuplicateMealError,
     Meal,
     MealItem,
     NewMeal,
 )
+from bridge.storage.db import current_version, discover, open_db
 
 WIB = ZoneInfo("Asia/Jakarta")
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
@@ -111,7 +113,7 @@ def test_status_changes_and_deleted_meals_leave_totals(repo: CalorieRepository) 
     assert repo.set_status(b.id, "deleted", expected="pending")
     day = NOW.astimezone(WIB).date()
     assert repo.day_total_kcal(1, day, WIB) == 400
-    assert [m.id for m in repo.meals_between(1, day, day, WIB)] == [a.id]
+    assert [m.id for m in repo.counted_meals(1, day, day, WIB)] == [a.id]
 
 
 def test_totals_are_per_user(repo: CalorieRepository) -> None:
@@ -123,11 +125,12 @@ def test_totals_are_per_user(repo: CalorieRepository) -> None:
     assert repo.day_total_kcal(2, day, WIB) == 250
 
 
-def test_meals_between_spans_local_days(repo: CalorieRepository) -> None:
-    repo.add_meal(meal(1, datetime(2026, 12, 19, 23, 0, tzinfo=WIB)), NOW)
-    repo.add_meal(meal(2, datetime(2026, 12, 20, 8, 0, tzinfo=WIB)), NOW)
-    repo.add_meal(meal(3, datetime(2026, 12, 22, 0, 0, tzinfo=WIB)), NOW)
-    got = repo.meals_between(1, date(2026, 12, 20), date(2026, 12, 21), WIB)
+def test_counted_meals_span_local_days(repo: CalorieRepository) -> None:
+    seen(repo, meal(1, datetime(2026, 12, 19, 23, 0, tzinfo=WIB)))
+    seen(repo, meal(2, datetime(2026, 12, 20, 8, 0, tzinfo=WIB)))
+    repo.add_meal(meal(4, datetime(2026, 12, 20, 9, 0, tzinfo=WIB)), NOW)  # reply never sent
+    seen(repo, meal(3, datetime(2026, 12, 22, 0, 0, tzinfo=WIB)))
+    got = repo.counted_meals(1, date(2026, 12, 20), date(2026, 12, 21), WIB)
     assert [m.source_message_id for m in got] == [2]
 
 
@@ -171,3 +174,100 @@ def test_user_lookup(repo: CalorieRepository) -> None:
     assert repo.user(404) is None
     assert (u := repo.user(1)) is not None
     assert u.daily_target_kcal == 2000
+
+
+def test_latest_meal_is_the_users_newest_counted_in_the_chat(repo: CalorieRepository) -> None:
+    repo.ensure_user(2, "b", 1800, "Asia/Jakarta")
+    a = seen(repo, meal(1, NOW))
+    b = seen(repo, meal(2, NOW))
+    repo.add_meal(meal(5, NOW), NOW)  # its reply never went out
+    seen(repo, meal(3, NOW, user=2))
+    seen(repo, meal(4, NOW, chat=-7))
+    assert repo.latest_meal(1, -5) == repo.meal(b.id)
+    assert repo.set_status(b.id, "deleted", expected="pending")
+    assert repo.latest_meal(1, -5) == repo.meal(a.id)
+    assert repo.latest_meal(3, -5) is None
+
+
+def test_meal_by_bot_message_is_per_chat(repo: CalorieRepository) -> None:
+    stored = repo.add_meal(meal(1, NOW), NOW)
+    repo.set_bot_message(stored.id, 77)
+    assert repo.meal_by_bot_message(-5, 77) == repo.meal(stored.id)
+    assert repo.meal_by_bot_message(-7, 77) is None
+
+
+def test_presets_are_unique_per_user_and_name(repo: CalorieRepository) -> None:
+    repo.ensure_user(2, "b", 1800, "Asia/Jakarta")
+    first = repo.add_meal(meal(1, NOW, 400), NOW)
+    second = repo.add_meal(meal(2, NOW, 600), NOW)
+    assert repo.save_preset(1, "pagi", first, NOW) is False
+    assert repo.save_preset(1, "pagi", second, NOW) is True  # overwritten, not duplicated
+    assert repo.save_preset(2, "pagi", first, NOW) is False
+    assert [(p.name, p.total_kcal) for p in repo.presets(1)] == [("pagi", 600)]
+    assert (p := repo.preset(2, "pagi")) is not None
+    assert (p.total_kcal, p.items) == (400, first.items)
+    with pytest.raises(sqlite3.IntegrityError):
+        repo._conn.execute(
+            "INSERT INTO presets (telegram_id, name, items, total_kcal, protein_g, carbs_g,"
+            " fat_g, confidence, created_at) VALUES (1, 'pagi', '[]', 0, 0, 0, 0, 0, 'x')"
+        )
+    assert repo.delete_preset(1, "pagi")
+    assert not repo.delete_preset(1, "pagi")
+    assert repo.presets(1) == []
+    assert repo.preset(2, "pagi") is not None
+
+
+def test_target_is_stored_per_user(repo: CalorieRepository) -> None:
+    repo.ensure_user(2, "b", 1800, "Asia/Jakarta")
+    repo.set_target(1, 1600)
+    assert (u := repo.user(1)) is not None
+    assert u.daily_target_kcal == 1600
+    assert (other := repo.user(2)) is not None
+    assert other.daily_target_kcal == 1800
+
+
+V020_ROWS = (
+    "INSERT INTO users VALUES (1, 'a', 2100, 'Asia/Jakarta');"
+    "INSERT INTO meals (telegram_id, chat_id, eaten_at, items, assumptions, total_kcal, protein_g,"
+    " carbs_g, fat_g, confidence, photo_file_id, source_message_id, bot_message_id, status,"
+    " created_at) VALUES (1, -5, '2026-12-20T05:00:00+00:00',"
+    ' \'[{"name": "soto", "portion_g": 250, "kcal": 300, "protein_g": 15,'
+    ' "carbs_g": 20, "fat_g": 12}]\', \'[]\', 300, 15, 20, 12, 0.8, NULL, 10, 900,'
+    " 'confirmed', '2026-12-20T05:00:00+00:00');"
+)
+
+
+def v020_db(tmp_path: Path) -> Path:
+    """A calorie.db as v0.2.0 left it: only migration 0001, with a user and a meal."""
+    shipped = tmp_path / "v020"
+    shipped.mkdir()
+    (shipped / "0001_init.sql").write_text(
+        (CALORIE_MIGRATIONS / "0001_init.sql").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    path = tmp_path / "old.db"
+    conn = open_db(path, shipped)
+    conn.executescript(V020_ROWS)
+    assert current_version(conn) == 1
+    conn.close()
+    return path
+
+
+def test_v020_database_upgrades_with_its_rows(tmp_path: Path) -> None:
+    path = v020_db(tmp_path)
+    repo = CalorieRepository.open(path)
+    assert current_version(repo._conn) == len(discover(CALORIE_MIGRATIONS))
+    assert (user := repo.user(1)) is not None
+    assert user.daily_target_kcal == 2100
+    old = repo.meal_by_source(-5, 10)
+    assert old is not None
+    assert (old.status, old.total_kcal, old.items[0].name) == ("confirmed", 300, "soto")
+    assert repo.meal_by_bot_message(-5, 900) == old
+    assert repo.day_total_kcal(1, date(2026, 12, 20), WIB) == 300
+    # New tables work on the upgraded file, and old meals can feed them.
+    assert repo.save_preset(1, "soto", old, NOW) is False
+    assert [p.name for p in repo.presets(1)] == ["soto"]
+    assert repo.meal_undone_by(-5, 12) is None
+    assert repo.undo_meal(old, 12)
+    assert (undone := repo.meal_undone_by(-5, 12)) is not None
+    assert (undone.id, undone.status) == (old.id, "deleted")
+    repo.close()

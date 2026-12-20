@@ -17,7 +17,7 @@ from bridge.core.limits import DailyLimitError, Throttle, UserRateLimiter
 from bridge.core.logging import log_context, new_correlation_id
 from bridge.core.router import Route, Router
 from bridge.core.telegram_api import TelegramAPI
-from bridge.core.updates import Edit, Incoming, Notice, Outgoing, Reply, from_update
+from bridge.core.updates import Command, Edit, Incoming, Notice, Outgoing, Reply, from_update
 from bridge.handlers.base import ScheduledJob
 from bridge.storage.core_repo import CoreRepository
 
@@ -423,6 +423,22 @@ class Bridge:
         except Exception:
             # The message is out; a failed bookkeeping hook must not stop the remaining replies.
             log.exception("reply.on_sent_failed")
+
+    async def register_commands(self) -> None:
+        """Show each chat's handler commands in Telegram's menu; a failure only costs the menu."""
+        by_chat: dict[int, dict[str, Command]] = {}
+        for route in self._router.routes():
+            menu = by_chat.setdefault(route.group.chat_id, {})
+            for command in route.handler.commands():
+                # Telegram scopes commands per chat, not per topic: the first route's entry wins.
+                menu.setdefault(command.name, command)
+        for chat_id, menu in by_chat.items():
+            if not menu:
+                continue
+            try:
+                await self._telegram.set_commands(chat_id, tuple(menu.values()))
+            except TelegramError as exc:
+                log.error("commands.register_failed", extra={"error": type(exc).__name__})
 
     def start_jobs(self) -> None:
         """Run every handler's scheduled jobs until drain()."""

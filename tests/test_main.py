@@ -48,6 +48,7 @@ async def test_run_end_to_end_with_calorie(
     await asyncio.wait_for(task, timeout=3)
     [reply] = tg.replies
     assert reply.text.splitlines()[1] == "• rendang sapi — 80 g — 190 kkal"
+    assert tg.commands[EXAMPLE_CHAT][:2] == ("today", "week")
     assert reply.buttons
     assert (tmp_path / "hb").exists()
     out = capsys.readouterr().out

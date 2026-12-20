@@ -1,11 +1,33 @@
 """Every text the calorie handler sends: fixed strings and templates filled from stored fields."""
 
-from bridge.core.updates import Button
+from collections.abc import Sequence
+from datetime import date
+from zoneinfo import ZoneInfo
+
+from bridge.core.updates import Button, Command
 from bridge.handlers.calorie.estimate import ClarifyTopic
 from bridge.handlers.calorie.photos import RejectReason
-from bridge.storage.calorie_repo import Meal
+from bridge.storage.calorie_repo import Meal, Preset
 
 MAX_ITEMS_SHOWN = 12
+# Item names per meal on one /today line.
+MAX_NAMES_PER_LINE = 3
+# A daily target outside this is a typo, not a plan (config allows a wider starting range).
+TARGET_MIN_KCAL = 1000
+TARGET_MAX_KCAL = 5000
+PRESET_NAME_MAX = 32
+_WEEKDAYS = ("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")
+
+COMMANDS = (
+    Command("today", "Ringkasan makan hari ini"),
+    Command("week", "Total kalori 7 hari terakhir"),
+    Command("target", "Ubah target harian, misalnya /target 1800"),
+    Command("undo", "Hapus catatan terakhirmu"),
+    Command("save", "Balas catatan: simpan sebagai preset, /save nama"),
+    Command("eat", "Catat preset, misalnya /eat sarapan-biasa"),
+    Command("presets", "Daftar presetmu"),
+    Command("delpreset", "Hapus preset, /delpreset nama"),
+)
 
 OUT_OF_SCOPE_TEXT = (
     "Grup ini khusus untuk mencatat makanan. Kirim foto makanan atau tulis yang kamu makan, "
@@ -50,6 +72,20 @@ CORRECT_TEXT = (
 )
 SAVED_HEADER = "✅ Tersimpan"
 AUTO_SAVED_HEADER = "✅ Tersimpan otomatis"
+
+
+UNDO_NOTHING_TEXT = "Tidak ada catatan yang bisa dihapus."
+PRESET_NAME_TEXT = (
+    f"Nama preset 1-{PRESET_NAME_MAX} karakter: huruf kecil, angka, - atau _, "
+    "misalnya sarapan-biasa."
+)
+SAVE_NEEDS_REPLY_TEXT = (
+    "Balas (reply) pesan catatan makanmu dengan /save <nama> untuk menyimpannya sebagai preset."
+)
+SAVE_NOT_OWN_TEXT = "Hanya catatanmu sendiri yang bisa disimpan sebagai preset."
+PRESETS_EMPTY_TEXT = (
+    "Belum ada preset. Balas pesan catatan makanmu dengan /save <nama> untuk membuatnya."
+)
 
 
 def pending_header(auto_confirm_min: int) -> str:
@@ -110,9 +146,115 @@ def meal_text(meal: Meal, *, header: str, day_total_kcal: float, target_kcal: in
     if meal.assumptions:
         lines.append("Asumsi:")
         lines += [f"- {a}" for a in meal.assumptions]
-    left = target_kcal - day_total_kcal
-    balance = f"sisa {number(left)}" if left >= 0 else f"lebih {number(-left)}"
     lines.append(
-        f"Hari ini: {number(day_total_kcal)} / {number(target_kcal)} kkal ({balance} kkal)"
+        f"Hari ini: {number(day_total_kcal)} / {number(target_kcal)} kkal"
+        f" ({_balance(day_total_kcal, target_kcal)} kkal)"
     )
+    return "\n".join(lines)
+
+
+def _balance(total_kcal: float, target_kcal: int) -> str:
+    left = target_kcal - total_kcal
+    return f"sisa {number(left)}" if left >= 0 else f"lebih {number(-left)}"
+
+
+def _names(meal: Meal) -> str:
+    names = [i.name for i in meal.items[:MAX_NAMES_PER_LINE]]
+    hidden = len(meal.items) - MAX_NAMES_PER_LINE
+    return ", ".join(names) + (f" +{hidden}" if hidden > 0 else "")
+
+
+def _day(day: date) -> str:
+    return f"{_WEEKDAYS[day.weekday()]} {day:%d/%m}"
+
+
+def today_text(meals: Sequence[Meal], *, day: date, tz: ZoneInfo, target_kcal: int) -> str:
+    """Stored meals only: item names were flattened when saved, the rest is numbers."""
+    if not meals:
+        return f"Belum ada catatan hari ini ({_day(day)}). Target: {number(target_kcal)} kkal."
+    total = sum(m.total_kcal for m in meals)
+    lines = [f"📋 Hari ini ({_day(day)})"]
+    lines += [
+        f"• {m.eaten_at.astimezone(tz):%H:%M} {_names(m)} — {number(m.total_kcal)} kkal"
+        for m in meals
+    ]
+    lines.append(f"Total: {number(total)} kkal")
+    lines.append(
+        f"Protein {number(sum(m.protein_g for m in meals))} g"
+        f" · Karbo {number(sum(m.carbs_g for m in meals))} g"
+        f" · Lemak {number(sum(m.fat_g for m in meals))} g"
+    )
+    lines.append(f"Target: {number(target_kcal)} kkal ({_balance(total, target_kcal)} kkal)")
+    return "\n".join(lines)
+
+
+def week_text(days: Sequence[tuple[date, float | None]], *, target_kcal: int) -> str:
+    """One line per day, oldest first; None marks a day without any counted meal."""
+    lines = ["📅 7 hari terakhir"]
+    lines += [f"{_day(d)}: {'—' if kcal is None else number(kcal) + ' kkal'}" for d, kcal in days]
+    logged = [kcal for _, kcal in days if kcal is not None]
+    if logged:
+        # Days without a log are unknown, not zero, so they stay out of the average.
+        lines.append(
+            f"Rata-rata: {number(sum(logged) / len(logged))} kkal/hari"
+            f" ({len(logged)} hari tercatat) · target {number(target_kcal)} kkal"
+        )
+    else:
+        lines.append("Belum ada catatan dalam 7 hari terakhir.")
+    return "\n".join(lines)
+
+
+def target_usage_text(current_kcal: int) -> str:
+    return (
+        f"Target harianmu {number(current_kcal)} kkal. Untuk mengubahnya tulis /target <kkal>"
+        f" dengan angka {number(TARGET_MIN_KCAL)}-{number(TARGET_MAX_KCAL)},"
+        " misalnya /target 1800."
+    )
+
+
+def target_set_text(kcal: int, day_total_kcal: float) -> str:
+    return (
+        f"🎯 Target harian sekarang {number(kcal)} kkal."
+        f"\nHari ini: {number(day_total_kcal)} / {number(kcal)} kkal"
+        f" ({_balance(day_total_kcal, kcal)} kkal)"
+    )
+
+
+def undo_text(meal: Meal, *, day_total_kcal: float, target_kcal: int) -> str:
+    return (
+        f"↩️ Dihapus: {_names(meal)} — {number(meal.total_kcal)} kkal"
+        f"\nHari ini: {number(day_total_kcal)} / {number(target_kcal)} kkal"
+        f" ({_balance(day_total_kcal, target_kcal)} kkal)"
+    )
+
+
+# Preset names below are validated by the handler (lowercase letters, digits, - and _).
+
+
+def preset_header(name: str) -> str:
+    return f"✅ Tercatat dari preset {name}"
+
+
+def preset_saved_text(preset: Preset, *, replaced: bool) -> str:
+    verb = "diperbarui" if replaced else "disimpan"
+    return (
+        f"⭐ Preset {preset.name} {verb}: {len(preset.items)} item, {number(preset.total_kcal)}"
+        f" kkal. Catat lagi dengan /eat {preset.name}"
+    )
+
+
+def preset_missing_text(name: str) -> str:
+    return f"Preset {name} tidak ada. Lihat daftarnya dengan /presets."
+
+
+def preset_deleted_text(name: str) -> str:
+    return f"🗑️ Preset {name} dihapus."
+
+
+def presets_text(presets: Sequence[Preset]) -> str:
+    if not presets:
+        return PRESETS_EMPTY_TEXT
+    lines = ["⭐ Presetmu"]
+    lines += [f"• {p.name} — {number(p.total_kcal)} kkal" for p in presets]
+    lines.append("Catat dengan /eat <nama>, hapus dengan /delpreset <nama>.")
     return "\n".join(lines)

@@ -34,11 +34,14 @@ class Router:
         data_dir: Path,
         *,
         files: FileSource,
+        bot_username: str | None = None,
     ) -> "Router":
         routes: dict[RouteKey, Route] = {}
         for group in config.groups:
             limited = LimitedModelClient(model, group, config.limits.daily_model_calls, repo)
-            handler = registry[group.handler](HandlerDeps(group, config, limited, data_dir, files))
+            handler = registry[group.handler](
+                HandlerDeps(group, config, limited, data_dir, files, bot_username)
+            )
             routes[(group.chat_id, group.thread_id)] = Route(group, handler)
         return cls(routes)
 
