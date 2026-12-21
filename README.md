@@ -154,7 +154,7 @@ options: [eval/README.md](eval/README.md).
 
 ## Local development
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.12.
+Requires [uv](https://docs.astral.sh/uv/), Python 3.12 and `shellcheck` (`make lint` checks `deploy/`).
 
 ```sh
 uv sync --locked
