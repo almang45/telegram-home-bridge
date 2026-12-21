@@ -170,7 +170,7 @@ real install exists.
 
 ```
 v* tag -> CI lint, test, build, scan -> push ghcr.io/almang45/telegram-home-bridge:{x.y.z, x.y, sha-...}
-                                        and moves :stable (final releases only, not v1.2.0-rc1)
+                                        and moves :stable (highest final release only: not v1.2.0-rc1, not a backport)
 04:00 tg-bridge-update.timer -> tg-bridge-build :stable   no-op while ~/.local/state/tg-bridge/hold exists;
                                                           pull (10 tries, 30 s apart); no-op if already
                                                           built from it or rolled back from it before;
