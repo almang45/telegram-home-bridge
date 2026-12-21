@@ -88,9 +88,10 @@ def run(source: Path, dest: Path, today: date) -> Path:
     if not dbs:
         raise BackupError(f"no databases under {source}")
     daily, weekly = dest / "daily", dest / "weekly"
+    # Any day's leftover from a crashed run, or a crash before midnight is never cleaned up.
+    for stale in daily.glob(".*.partial"):
+        shutil.rmtree(stale)
     partial = daily / f".{today.isoformat()}.partial"
-    if partial.exists():
-        shutil.rmtree(partial)
     for db in dbs:
         snapshot(db, partial / db.relative_to(source))
     day = daily / today.isoformat()

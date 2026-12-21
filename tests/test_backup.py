@@ -111,6 +111,7 @@ def test_same_day_rerun_replaces_the_snapshot(data: Path, tmp_path: Path) -> Non
     dest = tmp_path / "backups"
     backup.run(data, dest, DAY)
     (dest / "daily" / ".2026-12-20.partial").mkdir()  # left by a crashed run
+    (dest / "daily" / ".2026-12-19.partial").mkdir()  # crashed the day before
     backup.run(data, dest, DAY)
     assert [p.name for p in (dest / "daily").iterdir()] == ["2026-12-20"]
 

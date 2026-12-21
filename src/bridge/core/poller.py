@@ -88,7 +88,11 @@ class Poller:
                 attempt = 0
                 if updates is None:
                     break
-                await self._beating(self._alerts.flush(), stop)
+                try:
+                    await self._beating(self._alerts.flush(), stop)
+                except Exception:
+                    # A broken admin chat must never stop polling the groups.
+                    log.exception("alert.flush_failed")
                 if updates:
                     await self._beating(
                         self._bridge.receive(updates, updates[-1].update_id + 1), stop

@@ -232,3 +232,21 @@ async def test_minutes_of_network_outage_make_one_admin_alert(
     tg.server = [make_update(2, text="again")]
     await _run(poller, bridge, tg, replies=3)
     assert tg.texts(admin) == alerts
+
+
+async def test_failing_alert_flush_does_not_stop_polling(
+    tmp_path: Path,
+    core_repo: CoreRepository,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tg = FakeTelegram([make_update(1, text="ok")])
+    poller, bridge = _poller(tmp_path, core_repo, tg, [group("a", GROUP_A)])
+
+    async def broken_flush() -> None:
+        raise RuntimeError("alerter bug")
+
+    monkeypatch.setattr(bridge.alerts, "flush", broken_flush)
+    await _run(poller, bridge, tg, replies=1)
+    assert tg.texts(GROUP_A) == ["ok"]
+    assert "alert.flush_failed" in caplog.messages
