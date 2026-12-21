@@ -1,0 +1,51 @@
+# Rootless Quadlet unit for the bridge: ~/.config/containers/systemd/tg-bridge.container
+# Install and operate: docs/deploy-steamos.md. Needs Podman >= 5.0 (Notify=healthy).
+
+[Unit]
+Description=Telegram home bridge
+Documentation=https://github.com/almang45/telegram-home-bridge/blob/master/docs/deploy-steamos.md
+# A crash loop ends in `failed` instead of restarting forever.
+StartLimitIntervalSec=15min
+StartLimitBurst=5
+
+[Container]
+ContainerName=tg-bridge
+# Built on this host by tg-bridge-build; no registry image contains the Claude Code CLI.
+Image=localhost/tg-bridge:latest
+Pull=never
+# Values live in podman's secret store only; the unit and `podman inspect` name them, nothing more.
+Secret=tg-bridge-telegram-token,type=env,target=TELEGRAM_BOT_TOKEN
+Secret=tg-bridge-claude-token,type=env,target=CLAUDE_CODE_OAUTH_TOKEN
+Environment=BRIDGE_CONFIG_FILE=/config/groups.yaml
+Volume=%h/.local/share/tg-bridge/data:/data:Z
+Volume=%h/.config/tg-bridge/groups.yaml:/config/groups.yaml:ro,Z
+# The image runs as 10001; mapping the host user onto it keeps the data dir owned by the host user.
+UserNS=keep-id:uid=10001,gid=10001
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=ALL
+LogDriver=journald
+HealthCmd=bridge-healthcheck
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=30s
+# A stalled poll loop is killed and restarted by systemd instead of sitting unhealthy.
+HealthOnFailure=kill
+# The unit is active only once the healthcheck passes, so a broken image fails its start.
+Notify=healthy
+# Longer than limits.shutdown_grace_s (270 s default) so an in-flight model call can finish.
+StopTimeout=300
+
+[Service]
+Restart=on-failure
+RestartSec=10
+# 78 = bad config or rejected token: restarting cannot fix it.
+RestartPreventExitStatus=78
+TimeoutStartSec=180
+TimeoutStopSec=330
+MemoryMax=1G
+CPUQuota=200%
+
+[Install]
+WantedBy=default.target

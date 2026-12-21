@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Build the local bundled image from a published runtime image: tg-bridge-build [IMAGE_REF]
+# IMAGE_REF defaults to TG_BRIDGE_IMAGE, e.g. ghcr.io/almang45/telegram-home-bridge:0.4.0 or @sha256:...
+set -euo pipefail
+
+ref=${1:-${TG_BRIDGE_IMAGE:?set TG_BRIDGE_IMAGE or pass an image reference}}
+local_image=${TG_BRIDGE_LOCAL_IMAGE:-localhost/tg-bridge:latest}
+build_dir=${TG_BRIDGE_BUILD_DIR:-$HOME/.local/share/tg-bridge/build}
+
+podman pull "$ref"
+# The registry digest, so the local image records exactly which release it was built from.
+base=$(podman image inspect --format '{{index .RepoDigests 0}}' "$ref")
+# --format docker keeps the image's HEALTHCHECK; --pull=never builds on the image just pulled.
+podman build --format docker --pull=never \
+  --build-arg "BASE=$base" \
+  --label "io.github.almang45.tg-bridge.base=$base" \
+  -t "$local_image" -f "$build_dir/Containerfile" "$build_dir"
+echo "built $local_image from $base"

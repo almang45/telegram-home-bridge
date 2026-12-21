@@ -1,0 +1,8 @@
+# The deploy host's `bundled` image: a published runtime image plus the pinned Claude Code CLI,
+# installed by the same script as the Dockerfile's `claude` stage. Built only on the host
+# (deploy/bin/tg-bridge-build), never in CI, so no registry image contains the binary.
+ARG BASE
+FROM ${BASE}
+USER 0:0
+RUN python /usr/local/libexec/tg-bridge/install_claude.py /usr/local/bin/claude
+USER 10001:10001
