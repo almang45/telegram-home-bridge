@@ -1039,6 +1039,10 @@ async def test_daily_limit_alerts_once(tmp_path: Path, core_repo: CoreRepository
     assert len(alerts) == 1
     assert "fam" in alerts[0]
     assert "1 model calls" in alerts[0]
+    env.clock.now += 3601
+    await env.feed(make_update(5, text="m5"))
+    await env.bridge.alerts.flush()
+    assert len(env.tg.texts(ADMIN_CHAT)) == 1
 
 
 async def test_repeated_job_failures_alert(tmp_path: Path, core_repo: CoreRepository) -> None:

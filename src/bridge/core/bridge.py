@@ -384,11 +384,13 @@ class Bridge:
             log.warning("handler.daily_limit", extra={"group": route.group.name})
             notify = self._daily_notice.first_rejection((route.group.name, exc.day), allowed=False)
             replies = [Reply(DAILY_TEXT, inc.message_id)] if notify else []
-            self.alerts.alert(
-                f"daily_limit:{route.group.name}:{exc.day}",
-                f"Group {route.group.name} used its {exc.cap} model calls for {exc.day}; "
-                "the bot answers again after local midnight.",
-            )
+            # Once per group and day: the hourly alert cooldown alone would repeat it all day.
+            if notify:
+                self.alerts.alert(
+                    f"daily_limit:{route.group.name}:{exc.day}",
+                    f"Group {route.group.name} used its {exc.cap} model calls for {exc.day}; "
+                    "the bot answers again after local midnight.",
+                )
         except Exception:
             # Isolates handler bugs: the chat gets a generic reply and polling continues.
             log.exception("handler.failed")
