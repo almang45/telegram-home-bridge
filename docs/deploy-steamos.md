@@ -177,8 +177,8 @@ logs `alerts.disabled` once at start. The bot never leaves or answers in the adm
 | Alert | Raised by | When |
 |---|---|---|
 | unit failed: `tg-bridge.service` (failed start, crash loop past 5 starts in 15 min, bad config exit 78) | `OnFailure=` -> `tg-bridge-notify@` in a fresh container | works while the bridge container is dead |
-| unit failed: `tg-bridge-backup.service` (backup or off-site copy) | `OnFailure=` | once per failed run |
-| repeated handler errors | bridge | 3 failures of a group's messages (or of one scheduled job) within 15 min |
+| unit failed: `tg-bridge-backup.service` (backup or off-site copy) | `OnFailure=` | once per failed run; every day until the off-site copy is configured or turned off (`TG_BRIDGE_OFFSITE=off`, [backup-restore.md](backup-restore.md)) |
+| repeated handler errors | bridge | 3 failures or timeouts of a group's messages (or failures of one scheduled job) within 15 min |
 | daily limit reached | bridge | first message refused by `limits.daily_model_calls`, once per group and day |
 | Telegram unreachable | poller | after 5 failed polls in a row; sent once polling works again |
 
@@ -189,6 +189,11 @@ message, not one per retry (`test_minutes_of_network_outage_make_one_admin_alert
 name groups, units and counts only: never message text, photos, model output, tokens or user
 ids. `OnFailure=` alerts come from systemd, which only fails a unit after its restarts are used
 up, so a crash loop gives one alert too.
+
+The notifier reads only `admin_chat_id` from `groups.yaml`, so a config the bridge rejects still
+alerts; a `groups.yaml` that is not valid YAML at all does not (the journal has it). A revoked or
+wrong bot token can never alert: every alert goes through that bot. A permanent send error (bot
+blocked or removed from the admin chat) drops the alert and logs `alert.dropped` at ERROR.
 
 Verify on the box:
 

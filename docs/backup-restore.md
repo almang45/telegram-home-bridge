@@ -50,7 +50,7 @@ extra `-v ~/.ssh:/root/.ssh:ro` in `tg-bridge-offsite`.
 1. The repository password: a podman secret, never a file in the repo. Keep a copy in your
    password manager: without it the off-site backups cannot be read.
    ```sh
-   read -rsp 'restic password: ' t && printf '%s' "$t" | podman secret create tg-bridge-restic-password - && unset t
+   (read -rsp 'restic password: ' t && printf '%s' "$t" | podman secret create tg-bridge-restic-password -)
    ```
 2. Where to: `~/.config/tg-bridge/offsite.env`, mode 0600 (the script refuses anything else),
    one `KEY=value` per line, no quotes. For example, S3-compatible:
@@ -64,6 +64,13 @@ extra `-v ~/.ssh:/root/.ssh:ro` in `tg-bridge-offsite`.
    ```
    or `RESTIC_REPOSITORY=rest:https://user:pass@nas.lan:8000/tg-bridge` for `rest-server`.
    To keep local snapshots only, put the single line `TG_BRIDGE_OFFSITE=off` in the file.
+   Until this file exists, `tg-bridge-backup.service` fails every day after taking the local
+   snapshot, so the admin chat gets one alert a day: a forgotten off-site copy must not pass
+   quietly.
+   The values are passed with `--env-file`, so while restic runs (a few seconds a day)
+   `podman inspect` of its container shows them to anyone who can run podman as `deck`. On this
+   single-user host that is the same person who can read the file; give the key write access to
+   that one bucket or path only.
 3. Create the repository once, then run a backup:
    ```sh
    podman run --rm --env-file ~/.config/tg-bridge/offsite.env \
@@ -118,28 +125,31 @@ cannot leak meal data into a commit at all.
      docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a restore latest --host tg-bridge --target /restore
    ```
    (the files are then under `~/restore/backups/daily/<date>/`).
-3. Move the current files aside and drop the WAL files (a stale `-wal` would be replayed onto the
-   restored file):
+3. Move the current files aside, each `.db` together with its `-wal` and `-shm`: after an unclean
+   stop the `-wal` holds committed writes, so deleting it loses them, and left behind it would be
+   replayed onto the restored file:
    ```sh
    cd ~/.local/share/tg-bridge/data
-   mkdir -p ../broken && mv ./*.db ../broken/ && rm -f ./*.db-wal ./*.db-shm
+   mkdir -p ../broken && for f in ./*.db ./*.db-wal ./*.db-shm; do [ -e "$f" ] && mv "$f" ../broken/; done
    cp ~/.local/share/tg-bridge/backups/daily/2026-12-21/*.db .
    ```
 4. `systemctl --user start tg-bridge`; send `/today` in the group. Every snapshot was
    integrity-checked when it was taken. Once the bot works, delete `../broken`.
 
-Rollback of a failed restore: stop the bot, move the files from `../broken` back, start again.
+Rollback of a failed restore: stop the bot, delete the restored `.db` files, move all files from
+`../broken` back (with their `-wal`, which SQLite replays on open), start again.
 
 ## Restore (`make run`)
 
 The bot must be stopped: a running process keeps writing to the old file.
 
 1. Stop the bot (Ctrl-C in the `make run` terminal).
-2. Move the current database aside and drop its WAL files; a stale `-wal` would be replayed onto
+2. Move the current database aside together with its `-wal` and `-shm`: after an unclean stop the
+   `-wal` holds committed writes (deleting it loses them), and left behind it would be replayed onto
    the restored file and corrupt it:
    ```sh
-   mv data/calorie.db data/calorie.db.broken
-   rm -f data/calorie.db-wal data/calorie.db-shm
+   mkdir -p data.broken
+   for f in data/calorie.db data/calorie.db-wal data/calorie.db-shm; do [ -e "$f" ] && mv "$f" data.broken/; done
    ```
 3. Copy the backup in and check it:
    ```sh
@@ -149,7 +159,7 @@ The bot must be stopped: a running process keeps writing to the old file.
 4. Start the bot (`make run`). A backup from an older release is migrated forward on start.
    Restore only backups taken by the same or an older release: a newer schema is not detected
    and the older code would run against tables it does not know.
-5. Once the bot works, delete `data/calorie.db.broken`.
+5. Once the bot works, delete `data.broken`.
 
-Rollback of a failed restore: stop the bot, put `calorie.db.broken` back under its original name
-and start again.
+Rollback of a failed restore: stop the bot, delete `data/calorie.db`, move the files from
+`data.broken/` back into `data/` (with their `-wal`, which SQLite replays on open) and start again.
