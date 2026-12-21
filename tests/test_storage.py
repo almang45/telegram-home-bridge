@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -60,6 +61,39 @@ def test_bad_migration_set_rejected(tmp_path: Path, names: list[str]) -> None:
         _write(tmp_path / "m", name, "SELECT 1;")
     with pytest.raises(db.MigrationError):
         db.discover(tmp_path / "m")
+
+
+_NOT_ADDITIVE = re.compile(r"\b(DROP|RENAME)\b|\bALTER\s+TABLE\s+\w+\s+(?!ADD\s+COLUMN\b)", re.I)
+
+
+@pytest.mark.parametrize(
+    "path",
+    sorted(db.MIGRATIONS_DIR.glob("*/*.sql")),
+    ids=lambda p: f"{p.parent.name}/{p.name}",
+)
+def test_migrations_are_additive(path: Path) -> None:
+    # Rollback policy (README): the previous image must run on this schema, so nothing it reads
+    # may be dropped or renamed.
+    sql = re.sub(r"--[^\n]*", "", path.read_text(encoding="utf-8"))
+    assert not _NOT_ADDITIVE.search(sql)
+
+
+def test_newer_schema_is_logged_and_left_alone(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    newer, older = tmp_path / "newer", tmp_path / "older"
+    _write(newer, "0001_a.sql", "CREATE TABLE a (id INTEGER);")
+    _write(newer, "0002_b.sql", "CREATE TABLE b (id INTEGER);")
+    _write(older, "0001_a.sql", "CREATE TABLE a (id INTEGER);")
+    path = tmp_path / "x.db"
+    db.open_db(path, newer).close()
+
+    conn = db.open_db(path, older)
+    assert db.current_version(conn) == 2
+    assert "b" in {n for n, _ in _schema(conn)}
+    record = next(r for r in caplog.records if r.getMessage() == "schema.newer_than_code")
+    assert record.levelname == "WARNING"
+    assert (record.__dict__["version"], record.__dict__["known"]) == (2, 1)
 
 
 def test_offset_roundtrip(core_repo: CoreRepository) -> None:

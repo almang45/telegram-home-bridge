@@ -65,9 +65,23 @@ default of 10 s would kill a busy bridge mid-call.
 
 ### Rolling back to an older image
 
-Migrations only move forward, and an older image starts fine on a newer `core.db` (it ignores
-columns and tables it does not know). Two of them change behaviour, so clean up first, with the
-bridge stopped:
+Policy: **release N runs on the schema of release N+1**, so the previous image is always a safe
+rollback target (automatic rollback: [docs/deploy-steamos.md](docs/deploy-steamos.md)).
+
+- Migrations are additive only: new tables, new columns (nullable or with a `DEFAULT`), new
+  indexes. Never `DROP`, `RENAME` or another `ALTER TABLE` form; removing something takes two
+  releases (stop using it, then drop it once the release that still reads it is gone).
+  `test_migrations_are_additive` fails on any other statement.
+- Repository code names its columns, so extra ones are ignored. Every repository test also runs
+  on a "next release" schema with a new column on each table and a new table
+  (`tests/next_release.py`).
+- An image that finds a `schema_version` newer than its own migrations does not fail or migrate:
+  it logs `schema.newer_than_code` (WARNING, with `version` and `known`) and runs.
+- Rolling back further than one release is not covered by the policy: check each migration in
+  between first.
+
+An older image starts fine on a newer `core.db`. Two existing migrations change behaviour, so
+clean up first, with the bridge stopped:
 
 - `0004_inbox_dead_letter`: an image without it replays dead-lettered rows, fails on the first
   one and crash-loops. Delete them: `sqlite3 /data/core.db "DELETE FROM inbox WHERE failed_at IS
