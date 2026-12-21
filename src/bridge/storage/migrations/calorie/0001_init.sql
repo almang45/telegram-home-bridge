@@ -1,3 +1,4 @@
+-- rollback-safe: the first schema; no older release runs on it.
 CREATE TABLE users (
     telegram_id INTEGER PRIMARY KEY,
     name TEXT,

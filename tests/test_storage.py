@@ -63,7 +63,22 @@ def test_bad_migration_set_rejected(tmp_path: Path, names: list[str]) -> None:
         db.discover(tmp_path / "m")
 
 
-_NOT_ADDITIVE = re.compile(r"\b(DROP|RENAME)\b|\bALTER\s+TABLE\s+\w+\s+(?!ADD\s+COLUMN\b)", re.I)
+_NEVER = re.compile(r"\b(DROP|RENAME)\b|\bALTER\s+TABLE\s+\w+\s+(?!ADD\s+COLUMN\b)", re.I)
+# Constraints, triggers and data rewrites can break the previous release on this schema too, so a
+# file may use them only with a `-- rollback-safe: <why>` line.
+_NEEDS_WAIVER = re.compile(
+    r"\b(UNIQUE|TRIGGER|CHECK|REFERENCES)\b|^\s*(UPDATE|DELETE|INSERT\s+OR\s+REPLACE)\b",
+    re.I | re.M,
+)
+_WAIVER = re.compile(r"^--\s*rollback-safe:[ \t]*\S", re.M)
+
+
+def _not_rollback_safe(text: str) -> list[str]:
+    sql = re.sub(r"--[^\n]*", "", text)
+    found = [m.group(0) for m in _NEVER.finditer(sql)]
+    if not _WAIVER.search(text):
+        found += [m.group(0).strip() for m in _NEEDS_WAIVER.finditer(sql)]
+    return found
 
 
 @pytest.mark.parametrize(
@@ -73,9 +88,43 @@ _NOT_ADDITIVE = re.compile(r"\b(DROP|RENAME)\b|\bALTER\s+TABLE\s+\w+\s+(?!ADD\s+
 )
 def test_migrations_are_additive(path: Path) -> None:
     # Rollback policy (README): the previous image must run on this schema, so nothing it reads
-    # may be dropped or renamed.
-    sql = re.sub(r"--[^\n]*", "", path.read_text(encoding="utf-8"))
-    assert not _NOT_ADDITIVE.search(sql)
+    # may be dropped or renamed, and nothing it writes may start failing.
+    assert _not_rollback_safe(path.read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DROP TABLE meals;",
+        "ALTER TABLE meals RENAME TO m;",
+        "ALTER TABLE meals DROP COLUMN x;",
+        "-- rollback-safe: waived\nDROP INDEX i;",
+        "CREATE UNIQUE INDEX i ON meals (chat_id);",
+        "CREATE TRIGGER t AFTER INSERT ON meals BEGIN SELECT 1; END;",
+        "ALTER TABLE meals ADD COLUMN x INTEGER CHECK (x > 0);",
+        "ALTER TABLE meals ADD COLUMN u INTEGER REFERENCES users (telegram_id);",
+        "UPDATE meals SET status = 'x';",
+        "  delete from inbox;",
+        "-- rollback-safe:\nUPDATE meals SET status = 'x';",
+    ],
+)
+def test_rollback_check_rejects(sql: str) -> None:
+    assert _not_rollback_safe(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TABLE t (id INTEGER PRIMARY KEY);",
+        "ALTER TABLE meals ADD COLUMN x TEXT;",
+        "CREATE INDEX i ON meals (chat_id);",
+        "-- a unique, checked comment does not count\nCREATE TABLE t (id INTEGER);",
+        "-- rollback-safe: new table only\nCREATE TABLE t (id INTEGER CHECK (id > 0));",
+        "-- rollback-safe: backfill of a new column\nUPDATE meals SET x = 1;",
+    ],
+)
+def test_rollback_check_accepts(sql: str) -> None:
+    assert _not_rollback_safe(sql) == []
 
 
 def test_newer_schema_is_logged_and_left_alone(

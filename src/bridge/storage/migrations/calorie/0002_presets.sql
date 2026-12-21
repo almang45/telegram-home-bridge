@@ -1,3 +1,5 @@
+-- rollback-safe: constraints on the new table only; the previous release never writes presets
+-- and never deletes users.
 -- A user's saved menu: a copy of a meal's items and totals, logged again by /eat without a model call.
 CREATE TABLE presets (
     telegram_id INTEGER NOT NULL REFERENCES users (telegram_id),
