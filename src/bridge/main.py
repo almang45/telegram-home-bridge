@@ -51,6 +51,8 @@ async def run(
             bot_username=telegram.bot_username,
         )
         bridge = Bridge(telegram, router, repo, config)
+        if not bridge.alerts.enabled:
+            log.info("alerts.disabled", extra={"reason": "admin_chat_id not set"})
         await bridge.register_commands()
         bridge.start_jobs()
         log.info("bridge started", extra={"groups": len(config.groups)})

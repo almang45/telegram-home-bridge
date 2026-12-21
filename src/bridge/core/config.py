@@ -42,16 +42,21 @@ def _strip(value: object) -> object:
 _Secret = Annotated[SecretStr, BeforeValidator(_strip), Field(min_length=1)]
 
 
-class Settings(BaseSettings):
-    """Process settings read from the environment only, so secrets never live in a file."""
+class TelegramSettings(BaseSettings):
+    """What a process needs to talk to Telegram, from the environment only (bridge-notify)."""
 
     model_config = SettingsConfigDict(extra="ignore", frozen=True)
 
     telegram_bot_token: _Secret
-    # From `claude setup-token`; the bot calls the model through the Claude Code CLI with it.
-    claude_code_oauth_token: _Secret
     bridge_data_dir: Path = Path("/data")
     bridge_config_file: Path = Path("config/groups.yaml")
+
+
+class Settings(TelegramSettings):
+    """Process settings read from the environment only, so secrets never live in a file."""
+
+    # From `claude setup-token`; the bot calls the model through the Claude Code CLI with it.
+    claude_code_oauth_token: _Secret
 
 
 @dataclass(frozen=True)
@@ -156,6 +161,8 @@ class AppConfig(BaseModel):
 
     default_model: str = DEFAULT_MODEL
     admin_user_ids: tuple[int, ...] = ()
+    # Operator alerts (docs/deploy-steamos.md); unset turns them off.
+    admin_chat_id: int | None = None
     limits: Limits = Limits()
     groups: tuple[Group, ...] = Field(min_length=1)
 
@@ -172,6 +179,9 @@ class AppConfig(BaseModel):
         dbs = Counter(g.db for g in self.groups if g.db is not None)
         if dupe_dbs := [str(p.name) for p, c in dbs.items() if c > 1]:
             raise ValueError(f"groups share a db file: {dupe_dbs}")
+        # Alerts must not land in a family chat, and bot commands there would be ambiguous.
+        if self.admin_chat_id in {g.chat_id for g in self.groups}:
+            raise ValueError("admin_chat_id must not be a group's chat_id")
         return self
 
     def model_for(self, group: Group) -> str:
@@ -193,11 +203,19 @@ def format_validation_error(exc: ValidationError) -> str:
     return "; ".join(parts)
 
 
-def load_settings() -> Settings:
+def _from_env[S: BaseSettings](cls: type[S]) -> S:
     try:
-        return Settings()  # type: ignore[call-arg]  # fields come from the environment
+        return cls()
     except ValidationError as exc:
         raise ConfigError(f"environment: {format_validation_error(exc)}") from None
+
+
+def load_settings() -> Settings:
+    return _from_env(Settings)
+
+
+def load_telegram_settings() -> TelegramSettings:
+    return _from_env(TelegramSettings)
 
 
 def load_config(path: Path, *, data_dir: Path, handlers: Collection[str]) -> AppConfig:

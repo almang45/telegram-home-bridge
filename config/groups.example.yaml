@@ -4,6 +4,8 @@
 default_model: claude-sonnet-5-5   # per-group `model` overrides it
 admin_user_ids: []                 # only these users may use the bot in a private chat; a private
                                    # chat also needs its own group entry (chat_id = the user's id)
+# admin_chat_id: -1000000000099    # optional: failures go here (docs/deploy-steamos.md); a chat that
+                                   # is not a group below, e.g. your private chat with the bot
 limits:                            # all optional; defaults shown
   queue_size: 20                   # pending messages per chat/topic; intake waits when full
   message_timeout_s: 270           # per-message handler timeout; >= photo budget + model worst case (30 + 205 s)

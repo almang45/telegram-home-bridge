@@ -35,6 +35,7 @@ def test_example_config_is_valid(tmp_path: Path) -> None:
             HandlerDeps(group, config, FakeModelClient(), tmp_path, FakeTelegram())
         )
     assert pantry.db == (tmp_path / "pantry.db").resolve()
+    assert config.admin_chat_id is None
     assert config.model_for(config.groups[0]) == "claude-sonnet-5-5"
     assert config.model_for(pantry) == "claude-haiku-5-5"
 
@@ -64,6 +65,8 @@ def test_example_config_is_valid(tmp_path: Path) -> None:
         ),
         ({"groups": [_group(calorie={"daily_target_kcal": 10})]}, "groups.0.calorie"),
         ({"groups": [_group(calorie={"typo": 1})]}, "groups.0.calorie.typo"),
+        ({"groups": [_group()], "admin_chat_id": -1}, "admin_chat_id must not be"),
+        ({"groups": [_group()], "admin_chat_id": "ops"}, "admin_chat_id"),
     ],
 )
 def test_invalid_config_names_the_field(tmp_path: Path, data: object, field: str) -> None:

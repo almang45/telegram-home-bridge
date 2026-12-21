@@ -973,3 +973,75 @@ async def test_forbidden_send_is_logged_once_a_day_per_chat(
     env.clock.now += 86400
     await env.bridge._deliver(GROUP_A, None, [Reply("recap")])
     assert failures() == 3
+
+
+# --- admin alerts (#29) ---
+
+ADMIN_CHAT = -4242
+
+
+async def test_admin_chat_is_never_left_or_routed(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("a", GROUP_A, "model")], admin_chat_id=ADMIN_CHAT)
+    await env.feed(make_update(1, chat_id=ADMIN_CHAT, text="status?"))
+    assert env.tg.left == []
+    assert env.model.calls == []
+    assert env.tg.sent == []
+
+
+async def test_repeated_handler_failures_alert_once_without_message_text(
+    tmp_path: Path, core_repo: CoreRepository
+) -> None:
+    env = build(tmp_path, core_repo, [group("fam", GROUP_A, "boom")], admin_chat_id=ADMIN_CHAT)
+    await env.feed(make_update(1, text="secret meal 1"), make_update(2, text="secret meal 2"))
+    await env.bridge.alerts.flush()
+    assert env.tg.texts(ADMIN_CHAT) == []
+    await env.feed(*(make_update(i, text=f"secret meal {i}") for i in range(3, 8)))
+    await env.bridge.alerts.flush()
+    alerts = env.tg.texts(ADMIN_CHAT)
+    assert len(alerts) == 1
+    assert "fam" in alerts[0]
+    assert "secret" not in alerts[0]
+    assert str(ALICE) not in alerts[0]
+
+
+async def test_daily_limit_alerts_once(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(
+        tmp_path,
+        core_repo,
+        [group("fam", GROUP_A, "model")],
+        limits={"daily_model_calls": 1},
+        admin_chat_id=ADMIN_CHAT,
+    )
+    await env.feed(*(make_update(i, text=f"m{i}") for i in range(1, 4)))
+    await env.bridge.alerts.flush()
+    alerts = env.tg.texts(ADMIN_CHAT)
+    assert len(alerts) == 1
+    assert "fam" in alerts[0]
+    assert "1 model calls" in alerts[0]
+
+
+async def test_repeated_job_failures_alert(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(tmp_path, core_repo, [group("fam", GROUP_A, "out")], admin_chat_id=ADMIN_CHAT)
+    route = env.router.resolve(GROUP_A, None)
+    assert route is not None
+    assert isinstance(route.handler, OutgoingHandler)
+    runs = 0
+    failed = asyncio.Event()
+
+    async def run() -> list[Outgoing]:
+        nonlocal runs
+        runs += 1
+        if runs >= bridge_mod.REPEATED_FAILURES:
+            failed.set()
+        raise RuntimeError("db gone")
+
+    route.handler.job = ScheduledJob("recap", timedelta(seconds=0.01), run)
+    env.bridge.start_jobs()
+    await asyncio.wait_for(failed.wait(), timeout=2)
+    await asyncio.sleep(0)
+    await env.bridge.drain(1)
+    await env.bridge.alerts.flush()
+    assert len(env.tg.texts(ADMIN_CHAT)) == 1
+    assert "recap" in env.tg.texts(ADMIN_CHAT)[0]
