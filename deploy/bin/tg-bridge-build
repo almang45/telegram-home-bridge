@@ -7,10 +7,32 @@ ref=${1:-${TG_BRIDGE_IMAGE:?set TG_BRIDGE_IMAGE or pass an image reference}}
 local_image=${TG_BRIDGE_LOCAL_IMAGE:-localhost/tg-bridge:latest}
 build_dir=${TG_BRIDGE_BUILD_DIR:-$HOME/.local/share/tg-bridge/build}
 
+# The repository without tag or digest; a registry port (host:5000/x) keeps its colon.
+name=${ref%%@*}
+if [[ ${name##*/} == *:* ]]; then name=${name%:*}; fi
+
 podman pull "$ref"
-# The registry digest, so the local image records exactly which release it was built from.
-base=$(podman image inspect --format '{{index .RepoDigests 0}}' "$ref")
-# --format docker keeps the image's HEALTHCHECK; --pull=never builds on the image just pulled.
+if [[ $ref == *@sha256:* ]]; then
+  base=$ref
+else
+  # A multi-arch pull records two digests: the index (what CI pushed and the release lists) and
+  # this platform's manifest (.Digest). Record the index one; a single-arch image has only .Digest.
+  instance=$name@$(podman image inspect --format '{{.Digest}}' "$ref")
+  candidates=$(podman image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" |
+    awk -v prefix="$name@" -v instance="$instance" 'index($0, prefix) == 1 && $0 != instance')
+  if [[ -z $candidates ]]; then
+    base=$instance
+  elif [[ $candidates == *$'\n'* ]]; then
+    echo "tg-bridge-build: several index digests for $ref, pass IMAGE@sha256:... instead:" >&2
+    echo "$candidates" >&2
+    exit 1
+  else
+    base=$candidates
+  fi
+fi
+
+# The OCI format drops HEALTHCHECK; keep the image's own so a plain `podman run` reports health
+# too (the unit sets HealthCmd itself). --pull=never builds on the image just pulled.
 podman build --format docker --pull=never \
   --build-arg "BASE=$base" \
   --label "io.github.almang45.tg-bridge.base=$base" \
