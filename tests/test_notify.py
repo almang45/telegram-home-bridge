@@ -79,3 +79,32 @@ def test_missing_token_exits_78(monkeypatch: pytest.MonkeyPatch, sent: object) -
     with pytest.raises(SystemExit) as exc:
         notify.main(["tg-bridge.service"])
     assert exc.value.code == notify.EXIT_CONFIG
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [
+        [{"name": "g", "chat_id": -1, "handler": "no-such-handler", "allowed_users": [1]}],
+        "not a list",
+    ],
+)
+def test_a_config_the_bridge_rejects_still_alerts(
+    sent: list[tuple[str, int, str]], tmp_path: Path, groups: object
+) -> None:
+    path = tmp_path / "groups.yaml"
+    path.write_text(yaml.safe_dump({"admin_chat_id": ADMIN, "groups": groups}), encoding="utf-8")
+    notify.main(["tg-bridge.service"])
+    assert [chat_id for _, chat_id, _ in sent] == [ADMIN]
+
+
+@pytest.mark.parametrize(
+    "content", ["admin_chat_id: [unclosed\n", "admin_chat_id: abc\n", "admin_chat_id: true\n"]
+)
+def test_unusable_admin_chat_id_exits_78(
+    sent: list[tuple[str, int, str]], tmp_path: Path, content: str
+) -> None:
+    (tmp_path / "groups.yaml").write_text(content, encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        notify.main(["tg-bridge.service"])
+    assert exc.value.code == notify.EXIT_CONFIG
+    assert sent == []
