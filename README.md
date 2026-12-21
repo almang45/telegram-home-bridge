@@ -171,6 +171,8 @@ podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
   -v bridge-data:/data telegram-home-bridge:dev
 ```
 
+Backing up and restoring the databases: [docs/backup-restore.md](docs/backup-restore.md).
+
 ## Configuration
 
 Copy `config/groups.example.yaml` to `config/groups.yaml` (git-ignored) and fill in real ids.
