@@ -63,6 +63,9 @@ def main(argv: list[str]) -> None:
                     sys.exit(1)
             case ["tag", src, dst]:
                 state["images"][dst] = dict(_image(state, src))
+            case ["untag", ref, name]:
+                assert ref == name, "untag without the name drops every tag"
+                del state["images"][name]
             case ["build", *rest]:
                 _build(state, rest)
             case _:

@@ -5,7 +5,8 @@ Description=Daily bridge update from the stable channel
 [Timer]
 OnCalendar=*-*-* 04:00
 RandomizedDelaySec=30min
-# Runs at the next boot when the device was off at 04:00.
+# Runs at the next boot when the device was off at 04:00; tg-bridge-build retries the pull
+# (10 x 30 s) while the network comes up.
 Persistent=true
 
 [Install]

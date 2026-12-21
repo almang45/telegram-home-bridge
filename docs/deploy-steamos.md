@@ -171,21 +171,29 @@ real install exists.
 ```
 v* tag -> CI lint, test, build, scan -> push ghcr.io/almang45/telegram-home-bridge:{x.y.z, x.y, sha-...}
                                         and moves :stable (final releases only, not v1.2.0-rc1)
-04:00 tg-bridge-update.timer -> tg-bridge-build :stable   pull; no-op if already built from it;
-                                                          else :latest -> :previous, build new :latest
+04:00 tg-bridge-update.timer -> tg-bridge-build :stable   no-op while ~/.local/state/tg-bridge/hold exists;
+                                                          pull (10 tries, 30 s apart); no-op if already
+                                                          built from it or rolled back from it before;
+                                                          else build :next, then :latest -> :previous,
+                                                          :next -> :latest
                              -> podman auto-update        AutoUpdate=local: restart tg-bridge on the
                                                           new :latest; it must become healthy within
                                                           TimeoutStartSec, else podman re-tags the old
                                                           image and restarts on it (rollback)
+                             -> rollback: record the base in ~/.local/state/tg-bridge/failed-base,
+                                fail the unit (admin alert)
+                             -> success: podman image prune (untagged bridge images only)
 ```
 
 CI never builds the bundled target, so the Claude Code CLI only ever exists on this host.
-`Persistent=true` runs a missed update at the next boot. A rollback fails
-`tg-bridge-update.service` (see `systemctl --user status tg-bridge-update`) while the bridge
-keeps running on the old image; the next run tries again only once `:stable` moves to a new
-release (the broken one is already built, so its build is a no-op, and auto-update sees no
-change). `podman auto-update` also updates other containers of `deck` that carry an
-`AutoUpdate` label, if any.
+`Persistent=true` runs a missed update at the next boot, usually before the network is up, so
+`tg-bridge-build` retries the pull for about 5 minutes. A failed build leaves `:latest` and
+`:previous` untouched. A rollback fails `tg-bridge-update.service` (see
+`systemctl --user status tg-bridge-update`) while the bridge keeps running on the old image, and
+records the broken release's base in `~/.local/state/tg-bridge/failed-base`: the next runs skip
+that release and try again only once `:stable` moves to a new one. To retry the same release
+anyway (e.g. after fixing the host), `rm ~/.local/state/tg-bridge/failed-base`. `podman
+auto-update` also updates other containers of `deck` that carry an `AutoUpdate` label, if any.
 
 Enable it:
 
@@ -201,12 +209,18 @@ image"), so a rollback by one release never needs a restore.
 
 ### Manual rollback
 
-To the image before the last update:
+To the image before the last update, held there so the next 04:00 run does not move it forward
+again:
 
 ```sh
+mkdir -p ~/.local/state/tg-bridge && touch ~/.local/state/tg-bridge/hold
 podman tag localhost/tg-bridge:previous localhost/tg-bridge:latest
 systemctl --user restart tg-bridge
 ```
+
+While `hold` exists, `tg-bridge-build` (and so the timer) changes nothing. Follow `:stable` again:
+`rm ~/.local/state/tg-bridge/hold`, then `systemctl --user start tg-bridge-update.service` or
+wait for the next run.
 
 To a specific release, pinned so the timer does not move it forward again (the digest is on the
 release's CI run summary, "Pushed `ghcr.io/...@sha256:...`", or
@@ -222,8 +236,12 @@ systemctl --user start tg-bridge-update.service      # builds that release and s
 Unpin: `systemctl --user revert tg-bridge-update.service`, then start it again. More than one
 release back: read the migrations in between first (README).
 
-Old images are not deleted automatically; once in a while `podman image prune` removes the
-untagged ones.
+Disk use: a runtime image is about 200 MB and the Claude Code CLI adds about 200 MB. Steady
+state is `:latest` and `:previous` with their runtime images, about 1 GB at most (less when they
+share layers); an update briefly adds one more build. Each successful update ends with
+`podman image prune` for untagged images of this project only (label
+`org.opencontainers.image.source`), so replaced builds, rolled-back images and superseded runtime
+images do not pile up. `podman system df` shows the total.
 
 ### Verify on the box (acceptance of #27)
 

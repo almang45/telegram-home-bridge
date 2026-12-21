@@ -4,12 +4,23 @@
 set -euo pipefail
 
 channel=${TG_BRIDGE_IMAGE:-ghcr.io/almang45/telegram-home-bridge:stable}
+local_image=${TG_BRIDGE_LOCAL_IMAGE:-localhost/tg-bridge:latest}
+state_dir=${TG_BRIDGE_STATE_DIR:-$HOME/.local/state/tg-bridge}
 "$(dirname "$0")/tg-bridge-build" "$channel"
 
+candidate=$(podman image inspect --format \
+  '{{index .Config.Labels "io.github.almang45.tg-bridge.base-id"}}' "$local_image")
 result=$(podman auto-update --format '{{.Unit}} {{.Image}} {{.Updated}}')
 echo "$result"
 # A rollback leaves the bridge running on the old image; the unit fails so it shows (and alerts).
 if grep -qE '^tg-bridge\.service .* (rolled back|failed)$' <<<"$result"; then
+  # tg-bridge-build skips this base from now on, so the broken release is not redeployed nightly.
+  mkdir -p "$state_dir"
+  printf '%s\n' "$candidate" >"$state_dir/failed-base"
   echo "tg-bridge update from $channel did not become healthy and was rolled back" >&2
   exit 1
 fi
+
+# Untagged leftovers: replaced builds, rolled-back images and superseded runtime images. Images
+# under :latest and :previous, and the runtime images they are built on, stay.
+podman image prune -f --filter label=org.opencontainers.image.source=https://github.com/almang45/telegram-home-bridge

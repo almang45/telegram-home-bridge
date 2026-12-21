@@ -108,7 +108,8 @@ standin() {
     "$image" "$1"
 }
 standin "pathlib.Path('/tmp/bridge-heartbeat').touch()" | podman build -q --format docker -t localhost/tg-bridge:smoke-good -f - "$work" >/dev/null
-standin "None" | podman build -q --format docker -t localhost/tg-bridge:smoke-bad -f - "$work" >/dev/null
+standin "None" | podman build -q --format docker --label io.github.almang45.tg-bridge.base-id=smoke-bad \
+  -t localhost/tg-bridge:smoke-bad -f - "$work" >/dev/null
 mkdir -p "$unit.d"
 printf '[Container]\nHealthInterval=2s\nHealthStartPeriod=0s\n' > "$unit.d/fast-health.conf"
 podman tag localhost/tg-bridge:smoke-good localhost/tg-bridge:smoke
@@ -121,7 +122,10 @@ good=$(podman inspect --format '{{.Image}}' tg-bridge)
 cp "$here/bin/tg-bridge-update" "$work/"
 printf '#!/usr/bin/env bash\npodman tag localhost/tg-bridge:smoke-bad localhost/tg-bridge:smoke\n' > "$work/tg-bridge-build"
 chmod +x "$work/tg-bridge-build"
-if "$work/tg-bridge-update"; then fail "tg-bridge-update did not report the rollback"; fi
+if TG_BRIDGE_LOCAL_IMAGE=localhost/tg-bridge:smoke TG_BRIDGE_STATE_DIR=$work/state "$work/tg-bridge-update"; then
+  fail "tg-bridge-update did not report the rollback"
+fi
+[[ $(<"$work/state/failed-base") == smoke-bad ]] || fail "rolled-back base not recorded"
 systemctl --user is-active --quiet tg-bridge.service || fail "bridge not running after rollback"
 [[ $(podman inspect --format '{{.Image}}' tg-bridge) == "$good" ]] || fail "not back on the good image"
 [[ $(podman image inspect --format '{{.Id}}' localhost/tg-bridge:smoke) == "$good" ]] \
