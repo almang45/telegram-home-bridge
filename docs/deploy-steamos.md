@@ -112,6 +112,25 @@ podman image inspect --format '{{index .Config.Labels "io.github.almang45.tg-bri
 
 The second command prints the registry digest the local image was built from.
 
+### Upgrade the build dir
+
+`~/.local/share/tg-bridge/build/` holds the release's `Containerfile` and `install_claude.py`,
+which pins the Claude Code version and its SHA-256. Each published runtime image carries the
+labels `io.github.almang45.tg-bridge.claude-version` and `...installer-sha256` (strings, set by
+CI). `tg-bridge-build` refuses to build when the build dir's installer differs from the one the
+image expects, and names the release to refresh from, so a new pin is never skipped silently.
+Images released before these labels existed (0.3.0 and older) are bundled with whatever is in the
+build dir. To refresh, take the named release's source archive (step 2) and run:
+
+```sh
+install -m 0644 deploy/bundled/Containerfile ~/.local/share/tg-bridge/build/Containerfile
+install -m 0644 scripts/install_claude.py ~/.local/share/tg-bridge/build/install_claude.py
+tg-bridge-build ghcr.io/almang45/telegram-home-bridge:$version
+podman image inspect --format '{{index .Config.Labels "io.github.almang45.tg-bridge.claude-version"}}' localhost/tg-bridge:latest
+```
+
+The last command prints the Claude Code version that the local image was built with.
+
 ## 6. Start, and start at boot without a login
 
 ```sh
