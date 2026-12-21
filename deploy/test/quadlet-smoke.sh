@@ -33,7 +33,7 @@ cleanup() {
   rm -rf "$unit" "$unit.d" "$config"
   podman unshare rm -rf "$HOME/.local/share/tg-bridge/data"
   podman secret rm tg-bridge-telegram-token tg-bridge-claude-token >/dev/null 2>&1 || true
-  podman rmi localhost/tg-bridge:smoke localhost/tg-bridge:smoke-good localhost/tg-bridge:smoke-bad \
+  podman rmi -i localhost/tg-bridge:smoke localhost/tg-bridge:smoke-good localhost/tg-bridge:smoke-bad \
     >/dev/null 2>&1 || true
   rm -rf "$work"
   systemctl --user daemon-reload

@@ -30,6 +30,14 @@ class Host:
         fake = ROOT / "tests" / "fake_podman.py"
         podman.write_text(f'#!/bin/sh\nexec {sys.executable} {fake} "$@"\n')
         podman.chmod(0o755)
+        # The bridge unit is active unless FAKE_UNIT_INACTIVE is set; flock is util-linux (absent
+        # on macOS), and a single test process never contends for the lock.
+        systemctl = bin_dir / "systemctl"
+        systemctl.write_text('#!/bin/sh\n[ -z "$FAKE_UNIT_INACTIVE" ]\n')
+        systemctl.chmod(0o755)
+        flock = bin_dir / "flock"
+        flock.write_text("#!/bin/sh\nexit 0\n")
+        flock.chmod(0o755)
         self.env = {
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "HOME": str(tmp_path),
@@ -196,7 +204,7 @@ def test_same_release_is_not_rebuilt(host: Host) -> None:
 
 def test_hold_keeps_the_image_without_pulling(host: Host) -> None:
     _deployed(host, 1)
-    host.state_dir.mkdir(parents=True)
+    host.state_dir.mkdir(parents=True, exist_ok=True)
     (host.state_dir / "hold").touch()
     _release(host, 2)
     calls = len(host.calls())
@@ -209,7 +217,7 @@ def test_hold_keeps_the_image_without_pulling(host: Host) -> None:
 
 def test_a_rolled_back_base_is_not_built_again(host: Host) -> None:
     _deployed(host, 1)
-    host.state_dir.mkdir(parents=True)
+    host.state_dir.mkdir(parents=True, exist_ok=True)
     (host.state_dir / "failed-base").write_text("sha256:2\n")
     _release(host, 2)
     result = host.run(STABLE)
@@ -313,3 +321,41 @@ def test_missing_installer_fails(host: Host) -> None:
     host.publish(f"{REPO}:0.5.0", MANIFEST, [f"{REPO}@{MANIFEST}"])
     assert host.run(f"{REPO}:0.5.0").returncode != 0
     assert [c[0] for c in host.calls()].count("build") == 0
+
+
+def test_update_skips_a_stopped_bridge_before_building(host: Host) -> None:
+    _deployed(host, 1)
+    _release(host, 2)
+    calls = len(host.calls())
+    host.env["FAKE_UNIT_INACTIVE"] = "1"
+    result = host.run(script=UPDATE)
+    assert result.returncode == 0
+    assert "not running" in result.stdout
+    assert len(host.calls()) == calls
+    assert host.base_label() == f"{REPO}@sha256:1"
+
+
+def test_update_records_the_base_when_auto_update_itself_fails(host: Host) -> None:
+    _deployed(host, 1)
+    _release(host, 2)
+    host.update(exit_codes={"auto-update --format": 125})
+    result = host.run(script=UPDATE)
+    assert result.returncode == 125
+    assert "exit 125" in result.stderr
+    assert (host.state_dir / "failed-base").read_text() == "sha256:2\n"
+
+
+def test_update_without_a_bridge_line_counts_as_failed(host: Host) -> None:
+    _deployed(host, 1)
+    _release(host, 2)
+    host.update(outputs={"auto-update --format": "other.service img true\n"})
+    result = host.run(script=UPDATE)
+    assert result.returncode == 1
+    assert '"none"' in result.stderr
+    assert (host.state_dir / "failed-base").exists()
+
+
+def test_build_takes_the_lock_in_the_state_dir(host: Host) -> None:
+    _release(host, 1)
+    assert host.run(STABLE).returncode == 0
+    assert (host.state_dir / "lock").exists()

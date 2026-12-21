@@ -70,6 +70,11 @@ def main(argv: list[str]) -> None:
                 _build(state, rest)
             case _:
                 out = state.get("outputs", {}).get(" ".join(argv[:2]), "")
+                code = state.get("exit_codes", {}).get(" ".join(argv[:2]), 0)
+                if code:
+                    sys.stdout.write(out)
+                    path.write_text(json.dumps(state))
+                    sys.exit(code)
     finally:
         path.write_text(json.dumps(state))
     sys.stdout.write(out)

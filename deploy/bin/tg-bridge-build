@@ -24,6 +24,12 @@ if [[ -e $state_dir/hold ]]; then
   exit 0
 fi
 
+# One build at a time (timer and a manual run): the second waits, then finds it up to date.
+# flock is util-linux, part of the SteamOS base image.
+mkdir -p "$state_dir"
+exec 9>"$state_dir/lock"
+flock 9
+
 # A run missed while the device was off starts at boot, often before the network is up.
 for ((try = 1; ; try++)); do
   if podman pull "$ref"; then break; fi

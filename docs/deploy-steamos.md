@@ -205,6 +205,11 @@ v* tag -> CI lint, test, build, scan -> push ghcr.io/almang45/telegram-home-brid
 ```
 
 CI never builds the bundled target, so the Claude Code CLI only ever exists on this host.
+A stopped bridge is not updated (the run logs "tg-bridge not running: skipping update"):
+`podman auto-update` only restarts running units, so the new image would start later without the
+health-gated rollback. One build runs at a time (`flock` on `~/.local/state/tg-bridge/lock`; a
+second run waits). Any outcome other than a clean update or no change (rollback, a failed
+`podman auto-update`) records the release in `failed-base` and fails the unit.
 `Persistent=true` runs a missed update at the next boot, usually before the network is up, so
 `tg-bridge-build` retries the pull for about 5 minutes. A failed build leaves `:latest` and
 `:previous` untouched. A rollback fails `tg-bridge-update.service` (see
