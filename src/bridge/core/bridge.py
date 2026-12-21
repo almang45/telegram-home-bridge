@@ -378,6 +378,8 @@ class Bridge:
         except TimeoutError:
             log.warning("handler.timeout")
             replies = [Reply(TIMEOUT_TEXT, inc.message_id)]
+            # A hung CLI or an expired OAuth token shows up as timeouts, not exceptions.
+            self._alert_repeated(f"handler.failed:{route.group.name}", route.group.name, "messages")
         except DailyLimitError as exc:
             log.warning("handler.daily_limit", extra={"group": route.group.name})
             notify = self._daily_notice.first_rejection((route.group.name, exc.day), allowed=False)

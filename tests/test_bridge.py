@@ -1006,6 +1006,25 @@ async def test_repeated_handler_failures_alert_once_without_message_text(
     assert str(ALICE) not in alerts[0]
 
 
+async def test_repeated_timeouts_alert_once(tmp_path: Path, core_repo: CoreRepository) -> None:
+    env = build(
+        tmp_path,
+        core_repo,
+        [group("fam", GROUP_A, "gate")],
+        timeout_s=0.02,
+        admin_chat_id=ADMIN_CHAT,
+    )
+    await env.feed(make_update(1, text="stuck"), make_update(2, text="stuck"))
+    await env.bridge.alerts.flush()
+    assert env.tg.texts(ADMIN_CHAT) == []
+    await env.feed(make_update(3, text="stuck"), make_update(4, text="stuck"))
+    await env.bridge.alerts.flush()
+    alerts = env.tg.texts(ADMIN_CHAT)
+    assert len(alerts) == 1
+    assert "fam" in alerts[0]
+    assert "stuck" not in alerts[0]
+
+
 async def test_daily_limit_alerts_once(tmp_path: Path, core_repo: CoreRepository) -> None:
     env = build(
         tmp_path,
