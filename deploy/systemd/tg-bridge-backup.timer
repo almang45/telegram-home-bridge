@@ -1,0 +1,12 @@
+# ~/.config/systemd/user/tg-bridge-backup.timer
+[Unit]
+Description=Daily bridge database backup
+
+[Timer]
+OnCalendar=*-*-* 03:00
+RandomizedDelaySec=15min
+# Runs at the next boot when the device was off at 03:00.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

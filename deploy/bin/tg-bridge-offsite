@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Encrypted off-machine copy of ~/.local/share/tg-bridge/backups with restic, run from a pinned
+# image so nothing is installed on the host. Settings: ~/.config/tg-bridge/offsite.env (0600),
+# password: podman secret tg-bridge-restic-password. See docs/backup-restore.md.
+set -euo pipefail
+
+env_file=${TG_BRIDGE_OFFSITE_ENV:-$HOME/.config/tg-bridge/offsite.env}
+backups=$HOME/.local/share/tg-bridge/backups
+cache=$HOME/.cache/tg-bridge-restic
+restic_image=docker.io/restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a
+
+# Unconfigured fails on purpose: a forgotten off-site copy must alert, not pass quietly.
+if [[ ! -f $env_file ]]; then
+  echo "off-site copy not configured: create $env_file (docs/backup-restore.md)" >&2
+  exit 1
+fi
+if [[ $(stat -c %a "$env_file") != 600 ]]; then
+  echo "$env_file must be mode 0600: it may hold storage credentials" >&2
+  exit 1
+fi
+if grep -qx 'TG_BRIDGE_OFFSITE=off' "$env_file"; then
+  echo "off-site copy turned off in $env_file; local snapshots only"
+  exit 0
+fi
+
+mkdir -p "$cache"
+restic() {
+  podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+    --env-file "$env_file" \
+    --secret tg-bridge-restic-password,type=mount,target=restic-password \
+    -e RESTIC_PASSWORD_FILE=/run/secrets/restic-password \
+    -e RESTIC_CACHE_DIR=/cache -v "$cache:/cache:z" \
+    -v "$backups:/backups:ro,z" \
+    "$restic_image" "$@"
+}
+
+restic backup --host tg-bridge --tag tg-bridge /backups
+# Same retention as the local snapshots; prune drops the data nothing references any more.
+restic forget --host tg-bridge --tag tg-bridge --keep-daily 7 --keep-weekly 4 --prune
