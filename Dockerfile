@@ -39,8 +39,6 @@ RUN groupadd --gid 10001 bridge \
  && install -d -o 10001 -g 10001 -m 0750 /data
 
 COPY --from=builder /app/.venv /app/.venv
-# Installer only, no binary: deploy/bundled/Containerfile runs it to build `bundled` on the host.
-COPY scripts/install_claude.py /usr/local/libexec/tg-bridge/install_claude.py
 WORKDIR /app
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
