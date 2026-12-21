@@ -6,6 +6,7 @@ set -euo pipefail
 ref=${1:-${TG_BRIDGE_IMAGE:?set TG_BRIDGE_IMAGE or pass an image reference}}
 local_image=${TG_BRIDGE_LOCAL_IMAGE:-localhost/tg-bridge:latest}
 build_dir=${TG_BRIDGE_BUILD_DIR:-$HOME/.local/share/tg-bridge/build}
+label=io.github.almang45.tg-bridge
 
 # The repository without tag or digest; a registry port (host:5000/x) keeps its colon.
 name=${ref%%@*}
@@ -31,10 +32,31 @@ else
   fi
 fi
 
+# The build dir is copied from a release once; a later release may pin another Claude Code. Its
+# runtime image says which installer it expects (labels set by CI: a version and a hash).
+installer=$build_dir/install_claude.py
+have_version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$installer")
+if [[ -z $have_version ]]; then
+  echo "tg-bridge-build: no VERSION in $installer: install it from a release (docs/deploy-steamos.md)" >&2
+  exit 1
+fi
+want_version=$(podman image inspect --format "{{index .Config.Labels \"$label.claude-version\"}}" "$ref")
+want_sha=$(podman image inspect --format "{{index .Config.Labels \"$label.installer-sha256\"}}" "$ref")
+if [[ -z $want_sha || $want_sha == "<no value>" ]]; then
+  echo "note: $ref predates the installer labels; bundling Claude Code $have_version from $installer"
+elif [[ $(sha256sum "$installer" | cut -d ' ' -f 1) != "$want_sha" ]]; then
+  release=$(podman image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$ref")
+  echo "tg-bridge-build: $installer (Claude Code $have_version) is not the one release $release expects" \
+    "(Claude Code $want_version): refresh install_claude.py and Containerfile from release $release" \
+    "(docs/deploy-steamos.md, \"Upgrade the build dir\")" >&2
+  exit 1
+fi
+
 # The OCI format drops HEALTHCHECK; keep the image's own so a plain `podman run` reports health
 # too (the unit sets HealthCmd itself). --pull=never builds on the image just pulled.
 podman build --format docker --pull=never \
   --build-arg "BASE=$base" \
-  --label "io.github.almang45.tg-bridge.base=$base" \
+  --label "$label.base=$base" \
+  --label "$label.claude-version=$have_version" \
   -t "$local_image" -f "$build_dir/Containerfile" "$build_dir"
 echo "built $local_image from $base"
