@@ -65,11 +65,32 @@ if podman image exists "$local_image"; then
   fi
 fi
 
+# The build dir is copied from a release once; a later release may pin another Claude Code. Its
+# runtime image says which installer it expects (labels set by CI: a version and a hash).
+installer=$build_dir/install_claude.py
+have_version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$installer")
+if [[ -z $have_version ]]; then
+  echo "tg-bridge-build: no VERSION in $installer: install it from a release (docs/deploy-steamos.md)" >&2
+  exit 1
+fi
+want_version=$(podman image inspect --format "{{index .Config.Labels \"$label.claude-version\"}}" "$ref")
+want_sha=$(podman image inspect --format "{{index .Config.Labels \"$label.installer-sha256\"}}" "$ref")
+if [[ -z $want_sha || $want_sha == "<no value>" ]]; then
+  echo "note: $ref predates the installer labels; bundling Claude Code $have_version from $installer"
+elif [[ $(sha256sum "$installer" | cut -d ' ' -f 1) != "$want_sha" ]]; then
+  release=$(podman image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$ref")
+  echo "tg-bridge-build: $installer (Claude Code $have_version) is not the one release $release expects" \
+    "(Claude Code $want_version): refresh install_claude.py and Containerfile from release $release" \
+    "(docs/deploy-steamos.md, \"Upgrade the build dir\")" >&2
+  exit 1
+fi
+
 # The OCI format drops HEALTHCHECK; keep the image's own so a plain `podman run` reports health
 # too (the unit sets HealthCmd itself). --pull=never builds on the image just pulled.
 podman build --format docker --pull=never \
   --build-arg "BASE=$base" \
   --label "$label.base=$base" \
+  --label "$label.claude-version=$have_version" \
   --label "$label.base-id=$base_id" \
   -t "$next_image" -f "$build_dir/Containerfile" "$build_dir"
 # Only a finished build moves the tags, so a failed one keeps :latest and :previous as they were.

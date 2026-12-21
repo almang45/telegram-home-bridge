@@ -154,10 +154,22 @@ jobs:
         run: |
           stable=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" | scripts/is-latest-release "$REF_NAME")
           echo "stable=$stable" >> "$GITHUB_OUTPUT"
+      - id: installer
+        # The deploy host refuses to bundle from a stale build dir (deploy/bin/tg-bridge-build):
+        # these labels say which installer this release expects. Strings only, never the binary.
+        shell: bash
+        run: |
+          version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' scripts/install_claude.py)
+          [[ -n $version ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum scripts/install_claude.py | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_NAME }}
+          labels: |
+            io.github.almang45.tg-bridge.claude-version=${{ steps.installer.outputs.version }}
+            io.github.almang45.tg-bridge.installer-sha256=${{ steps.installer.outputs.sha256 }}
           # `stable` is the channel the deploy host follows (docs/deploy-steamos.md): moved only by
           # the highest final release (step `channel`), and only here, after lint, test, build
           # and scan passed for it.
