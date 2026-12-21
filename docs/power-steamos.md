@@ -25,6 +25,9 @@ install -D -m 0755 deploy/power/power-sample ~/.local/bin/power-sample
 power-sample 300        # 5-minute average
 ```
 
+It prints `samples=` and `misses=`: a failed read of the PSU's USB sensor is skipped and counted,
+not fatal. Redo a measurement with more than a few misses.
+
 Measuring rules, so rows compare: bridge running and idle (no messages), Game Mode, nothing
 else running, display off (step 4), 10 minutes after boot, 5-minute average. The PSU reading is
 its own estimate; if you have a wall meter, note both once to see the offset.
@@ -46,7 +49,12 @@ brackets) and `cat /sys/devices/system/cpu/cpuidle/current_driver`. Measure agai
 
 sysfs tunables are root-only, so a user unit cannot set them; this is a small system unit.
 [`deploy/power/power-tune`](../deploy/power/power-tune) sets governor `powersave`, EPP `power`
-and ASPM policy `powersupersave`, reports every write and fails if one did not apply.
+and ASPM policy `powersupersave`, reports every write and fails if one did not apply. It sets
+governor and EPP only under the `amd-pstate-epp` or `intel_pstate` driver
+(`cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_driver`), where the CPU still scales over its
+full range under `powersave` and EPP picks the trade-off. Under `acpi-cpufreq` and others,
+`powersave` pins the lowest frequency, so it prints a `skip` line instead. No cpufreq at all fails the
+unit.
 
 ```sh
 sudo install -D -m 0755 -o root -g root deploy/power/power-tune /var/lib/tg-bridge/power-tune
@@ -59,7 +67,9 @@ systemctl status tg-bridge-power.service                # "set ..." lines, no FA
 The script lives under `/var` (persistent) and root-owned, so `deck` cannot change what root
 runs. SteamOS keeps `/etc` changes in an overlay under `/var`, so the unit survives OS updates;
 after each update check `systemctl is-enabled tg-bridge-power.service`. Different values:
-`/var/lib/tg-bridge/power.env` with e.g. `EPP=balance_power` or `ASPM=powersave`. Undo:
+`/var/lib/tg-bridge/power.env` with e.g. `EPP=balance_power` or `ASPM=powersave`, one
+`KEY=value` per line (`GOVERNOR`, `EPP`, `ASPM` only, lowercase values; `#` comments). The file is
+parsed, not sourced: any other line fails the unit, so it cannot make root run anything. Undo:
 `sudo systemctl disable --now tg-bridge-power.service` and reboot.
 
 Steam (Game Mode) can change the governor or TDP on its own (performance overlay, per-game

@@ -5,12 +5,22 @@
 # any failure exits non-zero so the unit shows failed.
 set -euo pipefail
 
+sys=${TG_BRIDGE_SYSFS:-/sys}
+env_file=${TG_BRIDGE_POWER_ENV:-/var/lib/tg-bridge/power.env}
 GOVERNOR=powersave
 EPP=power
 ASPM=powersupersave
-if [[ -f /var/lib/tg-bridge/power.env ]]; then
-  # shellcheck source=/dev/null
-  source /var/lib/tg-bridge/power.env
+# Parsed, not sourced: this runs as root, so the file may only set these three values.
+if [[ -f $env_file ]]; then
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ -z $line || $line == \#* ]] && continue
+    if [[ $line =~ ^(GOVERNOR|EPP|ASPM)=([a-z_]+)$ ]]; then
+      printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
+    else
+      echo "FAILED $env_file: not KEY=value with KEY one of GOVERNOR, EPP, ASPM: $line" >&2
+      exit 1
+    fi
+  done <"$env_file"
 fi
 
 failed=0
@@ -29,13 +39,23 @@ write() {
 }
 
 shopt -s nullglob
-cpus=(/sys/devices/system/cpu/cpu[0-9]*/cpufreq)
-((${#cpus[@]})) || echo "skip governor/EPP: no cpufreq on this machine"
-for cpu in "${cpus[@]}"; do
-  write "$GOVERNOR" "$cpu/scaling_governor"
-  # EPP is only writable under the powersave governor with amd-pstate/intel_pstate active mode.
-  write "$EPP" "$cpu/energy_performance_preference"
-done
+cpus=("$sys"/devices/system/cpu/cpu[0-9]*/cpufreq)
+if ((${#cpus[@]} == 0)); then
+  echo "FAILED governor/EPP: no cpufreq on this machine" >&2
+  failed=1
+else
+  for cpu in "${cpus[@]}"; do
+    driver=$(cat "$cpu/scaling_driver" 2>/dev/null || echo unknown)
+    # Only these drivers scale within the full range under powersave (EPP picks the point); under
+    # acpi-cpufreq and the like, powersave pins the lowest frequency.
+    if [[ $driver != amd-pstate-epp && $driver != intel_pstate ]]; then
+      echo "skip $cpu governor/EPP: driver $driver, powersave would pin the minimum frequency"
+      continue
+    fi
+    write "$GOVERNOR" "$cpu/scaling_governor"
+    write "$EPP" "$cpu/energy_performance_preference"
+  done
+fi
 # Fails when the BIOS keeps ASPM control (enable ASPM in the BIOS first, docs/power-steamos.md).
-write "$ASPM" /sys/module/pcie_aspm/parameters/policy
+write "$ASPM" "$sys/module/pcie_aspm/parameters/policy"
 exit "$failed"
