@@ -14,6 +14,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SecretStr,
+    StrictInt,
     ValidationError,
     ValidationInfo,
     field_validator,
@@ -162,7 +163,8 @@ class AppConfig(BaseModel):
     default_model: str = DEFAULT_MODEL
     admin_user_ids: tuple[int, ...] = ()
     # Operator alerts (docs/deploy-steamos.md); unset turns them off.
-    admin_chat_id: int | None = None
+    # Strict: "-100…" or 1.0 would pass lax int parsing but notify.py's reader rejects them.
+    admin_chat_id: StrictInt | None = None
     limits: Limits = Limits()
     groups: tuple[Group, ...] = Field(min_length=1)
 
