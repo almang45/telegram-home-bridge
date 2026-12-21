@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Run by tg-bridge-update.timer: rebuild the local image from the channel tag, then let
+# `podman auto-update` restart tg-bridge on it, rolling back if it does not become healthy.
+set -euo pipefail
+
+channel=${TG_BRIDGE_IMAGE:-ghcr.io/almang45/telegram-home-bridge:stable}
+"$(dirname "$0")/tg-bridge-build" "$channel"
+
+result=$(podman auto-update --format '{{.Unit}} {{.Image}} {{.Updated}}')
+echo "$result"
+# A rollback leaves the bridge running on the old image; the unit fails so it shows (and alerts).
+if grep -qE '^tg-bridge\.service .* (rolled back|failed)$' <<<"$result"; then
+  echo "tg-bridge update from $channel did not become healthy and was rolled back" >&2
+  exit 1
+fi

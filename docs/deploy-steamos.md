@@ -14,6 +14,7 @@ needs only Podman, systemd and `tar`, which SteamOS ships.
 | `~/.local/share/tg-bridge/data/` | `/data`: SQLite databases, Claude Code CLI config |
 | `~/.local/share/tg-bridge/build/Containerfile` | recipe of the local image ([`deploy/bundled/Containerfile`](../deploy/bundled/Containerfile)) |
 | `~/.local/bin/tg-bridge-build` | builds the local image ([`deploy/bin/tg-bridge-build`](../deploy/bin/tg-bridge-build)) |
+| `~/.local/bin/tg-bridge-update`, `~/.config/systemd/user/tg-bridge-update.{service,timer}` | daily update with rollback ([`deploy/bin/tg-bridge-update`](../deploy/bin/tg-bridge-update), [`deploy/systemd/`](../deploy/systemd)) |
 | podman secrets `tg-bridge-telegram-token`, `tg-bridge-claude-token` | the two tokens, in `~/.local/share/containers/storage/secrets` |
 
 ## Why the host builds its own image
@@ -56,6 +57,8 @@ cd telegram-home-bridge-$version
 install -D -m 0644 deploy/quadlet/tg-bridge.container ~/.config/containers/systemd/tg-bridge.container
 install -D -m 0644 deploy/bundled/Containerfile ~/.local/share/tg-bridge/build/Containerfile
 install -D -m 0755 deploy/bin/tg-bridge-build ~/.local/bin/tg-bridge-build
+install -D -m 0755 deploy/bin/tg-bridge-update ~/.local/bin/tg-bridge-update
+install -D -m 0644 -t ~/.config/systemd/user deploy/systemd/tg-bridge-update.service deploy/systemd/tg-bridge-update.timer
 install -d -m 0700 ~/.config/tg-bridge ~/.local/share/tg-bridge/data
 ```
 
@@ -146,6 +149,82 @@ ssh`): the generated service, healthy start via `Notify=healthy`, secrets presen
 container but in neither `podman inspect` nor the unit files, read-only root, no capabilities,
 `deck`-owned data, and exit 78 failing the unit without restarts. It refuses to run where a
 real install exists.
+
+## Updates and rollback (#27)
+
+```
+v* tag -> CI lint, test, build, scan -> push ghcr.io/almang45/telegram-home-bridge:{x.y.z, x.y, sha-...}
+                                        and moves :stable (final releases only, not v1.2.0-rc1)
+04:00 tg-bridge-update.timer -> tg-bridge-build :stable   pull; no-op if already built from it;
+                                                          else :latest -> :previous, build new :latest
+                             -> podman auto-update        AutoUpdate=local: restart tg-bridge on the
+                                                          new :latest; it must become healthy within
+                                                          TimeoutStartSec, else podman re-tags the old
+                                                          image and restarts on it (rollback)
+```
+
+CI never builds the bundled target, so the Claude Code CLI only ever exists on this host.
+`Persistent=true` runs a missed update at the next boot. A rollback fails
+`tg-bridge-update.service` (see `systemctl --user status tg-bridge-update`) while the bridge
+keeps running on the old image; the next run tries again only once `:stable` moves to a new
+release (the broken one is already built, so its build is a no-op, and auto-update sees no
+change). `podman auto-update` also updates other containers of `deck` that carry an
+`AutoUpdate` label, if any.
+
+Enable it:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now tg-bridge-update.timer
+systemctl --user list-timers tg-bridge-update.timer
+systemctl --user start tg-bridge-update.service     # run once now; journalctl --user -u tg-bridge-update
+```
+
+Schema safety: release N runs on release N+1's database (README, "Rolling back to an older
+image"), so a rollback by one release never needs a restore.
+
+### Manual rollback
+
+To the image before the last update:
+
+```sh
+podman tag localhost/tg-bridge:previous localhost/tg-bridge:latest
+systemctl --user restart tg-bridge
+```
+
+To a specific release, pinned so the timer does not move it forward again (the digest is on the
+release's CI run summary, "Pushed `ghcr.io/...@sha256:...`", or
+`podman image inspect --format '{{index .Config.Labels "io.github.almang45.tg-bridge.base"}}' localhost/tg-bridge:previous`):
+
+```sh
+systemctl --user edit tg-bridge-update.service
+#   [Service]
+#   Environment=TG_BRIDGE_IMAGE=ghcr.io/almang45/telegram-home-bridge@sha256:<digest>
+systemctl --user start tg-bridge-update.service      # builds that release and switches to it
+```
+
+Unpin: `systemctl --user revert tg-bridge-update.service`, then start it again. More than one
+release back: read the migrations in between first (README).
+
+Old images are not deleted automatically; once in a while `podman image prune` removes the
+untagged ones.
+
+### Verify on the box (acceptance of #27)
+
+Off-box, phase 3 of `deploy/test/quadlet-smoke.sh` runs the real `tg-bridge-update` against an
+image that never becomes healthy and checks that tg-bridge is back on the previous image.
+On the box, with the bridge running and healthy:
+
+```sh
+good=$(podman inspect --format '{{.Image}}' tg-bridge)
+printf 'FROM localhost/tg-bridge:latest\nENV BRIDGE_HEARTBEAT_FILE=/nonexistent/heartbeat\n' \
+  | podman build --format docker -t localhost/tg-bridge:latest -f - ~/.local/share/tg-bridge/build
+podman auto-update                                   # tg-bridge.service ... rolled back (after ~2 min)
+[ "$(podman inspect --format '{{.Image}}' tg-bridge)" = "$good" ] && echo rolled back to the good image
+```
+
+The broken image cannot write its heartbeat, so its healthcheck never passes; it still polls
+for those two minutes. The rollback moves `:latest` back by itself.
 
 ## Operate
 

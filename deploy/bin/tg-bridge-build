@@ -1,18 +1,34 @@
 #!/usr/bin/env bash
 # Build the local bundled image from a published runtime image: tg-bridge-build [IMAGE_REF]
 # IMAGE_REF defaults to TG_BRIDGE_IMAGE, e.g. ghcr.io/almang45/telegram-home-bridge:0.4.0 or @sha256:...
+# A no-op when the local image was already built from the same runtime image.
 set -euo pipefail
 
 ref=${1:-${TG_BRIDGE_IMAGE:?set TG_BRIDGE_IMAGE or pass an image reference}}
 local_image=${TG_BRIDGE_LOCAL_IMAGE:-localhost/tg-bridge:latest}
+previous_image=${local_image%:*}:previous
 build_dir=${TG_BRIDGE_BUILD_DIR:-$HOME/.local/share/tg-bridge/build}
+label=io.github.almang45.tg-bridge
 
 podman pull "$ref"
+base_id=$(podman image inspect --format '{{.Id}}' "$ref")
 # The registry digest, so the local image records exactly which release it was built from.
 base=$(podman image inspect --format '{{index .RepoDigests 0}}' "$ref")
+
+if podman image exists "$local_image"; then
+  built_from=$(podman image inspect --format "{{index .Config.Labels \"$label.base-id\"}}" "$local_image")
+  if [[ $built_from == "$base_id" ]]; then
+    echo "$local_image is up to date with $base"
+    exit 0
+  fi
+  # Kept for a manual rollback (docs/deploy-steamos.md); auto-update rolls back on its own.
+  podman tag "$local_image" "$previous_image"
+fi
+
 # --format docker keeps the image's HEALTHCHECK; --pull=never builds on the image just pulled.
 podman build --format docker --pull=never \
   --build-arg "BASE=$base" \
-  --label "io.github.almang45.tg-bridge.base=$base" \
+  --label "$label.base=$base" \
+  --label "$label.base-id=$base_id" \
   -t "$local_image" -f "$build_dir/Containerfile" "$build_dir"
 echo "built $local_image from $base"
