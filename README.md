@@ -72,9 +72,13 @@ rollback target (automatic rollback: [docs/deploy-steamos.md](docs/deploy-steamo
   indexes. Never `DROP`, `RENAME` or another `ALTER TABLE` form; removing something takes two
   releases (stop using it, then drop it once the release that still reads it is gone).
   `UNIQUE`, `CHECK`, `REFERENCES`, triggers and data rewrites (`UPDATE`, `DELETE`) can make the
-  previous release's writes fail too: a migration may use them only with a
+  previous release's writes fail too: a new migration may use them only with a
   `-- rollback-safe: <why>` line saying why the previous release is not affected.
-  `test_migrations_are_additive` fails on any other statement.
+  `test_migrations_are_additive` fails on any other statement. Migrations shipped before this
+  rule carry their reason in `_GRANDFATHERED` in `tests/test_storage.py` instead.
+- A released migration is never edited: a database that ran it never runs it again.
+  `test_shipped_migrations_are_never_edited` pins the sha256 of every shipped file; add new
+  files to `_SHIPPED_SHA256` when they are released.
 - Repository code names its columns, so extra ones are ignored. Every repository test also runs
   on a "next release" schema with a new column on each table and a new table
   (`tests/next_release.py`).

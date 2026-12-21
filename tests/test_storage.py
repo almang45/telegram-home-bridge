@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 import sqlite3
@@ -65,31 +66,66 @@ def test_bad_migration_set_rejected(tmp_path: Path, names: list[str]) -> None:
 
 _NEVER = re.compile(r"\b(DROP|RENAME)\b|\bALTER\s+TABLE\s+\w+\s+(?!ADD\s+COLUMN\b)", re.I)
 # Constraints, triggers and data rewrites can break the previous release on this schema too, so a
-# file may use them only with a `-- rollback-safe: <why>` line.
+# new file may use them only with a `-- rollback-safe: <why>` line.
 _NEEDS_WAIVER = re.compile(
     r"\b(UNIQUE|TRIGGER|CHECK|REFERENCES)\b|^\s*(UPDATE|DELETE|INSERT\s+OR\s+REPLACE)\b",
     re.I | re.M,
 )
 _WAIVER = re.compile(r"^--\s*rollback-safe:[ \t]*\S", re.M)
 
+# Shipped in a release before the waiver existed: never edited, so these carry their reason here.
+_GRANDFATHERED = {
+    "calorie/0001_init.sql": "the first schema; no older release runs on it",
+    "core/0001_init.sql": "the first schema; no older release runs on it",
+    "calorie/0002_presets.sql": "constraints on the new presets table only; the previous release "
+    "never writes presets and never deletes users",
+    "calorie/0004_meal_history.sql": "the DEFAULT, which the previous release's inserts get, "
+    "passes the CHECK",
+}
+# Every migration in a published release (v0.3.0): a DB that ran one never runs it again, so an
+# edit would leave hosts on different schemas. Add each new file here when it is released.
+_SHIPPED_SHA256 = {
+    "calorie/0001_init.sql": "2c0243447fc7a0e6f0fc6991dddaeefb07ebe283d9e5b181aa33888c41492afa",
+    "calorie/0002_presets.sql": "098115e8968b7368bdd61a2b454a41e99647c5deae15d6355dac196d40ad9b87",
+    "calorie/0003_meal_undo.sql": "645b2aba6990f4fa2e9f7207b7107938dbae6504ac999af4f97d50a5dbe788a5",  # noqa: E501
+    "calorie/0004_meal_history.sql": "82def6176a256f2c38edc0a4caa52b40cd54523837bfb04d481e6a9587174562",  # noqa: E501
+    "calorie/0005_recaps.sql": "b443902ba1aba2b48933d713dbfcab3124d53bea33fa6745e166d8019b48bafb",
+    "core/0001_init.sql": "7a4842ae6c967fd2c50869e9e0839317195c912a1977d0fd3bd5f53820afd129",
+    "core/0002_inbox.sql": "b9f105c73b5e73a6cd02c3f244afa9a745f6a1f812e652aec2ae6d3f8f71afbf",
+    "core/0003_model_calls.sql": "488b18c6b096d9885e84603d750f3e4a18fbadb6a4a091665daf0f26cee60e0a",
+    "core/0004_inbox_dead_letter.sql": "812d104e5113cfee8d9da14c083bb46bf5e5fa8e2c0da8e1fb0af752d81d3dd1",  # noqa: E501
+    "core/0005_migrated_chats.sql": "59ae69dcaadd4865dcc75159ee201f488f89cbebc9c1ee6e4206b9810cefcbdb",  # noqa: E501
+}
 
-def _not_rollback_safe(text: str) -> list[str]:
+
+def _not_rollback_safe(text: str, *, grandfathered: bool = False) -> list[str]:
     sql = re.sub(r"--[^\n]*", "", text)
     found = [m.group(0) for m in _NEVER.finditer(sql)]
-    if not _WAIVER.search(text):
+    if not grandfathered and not _WAIVER.search(text):
         found += [m.group(0).strip() for m in _NEEDS_WAIVER.finditer(sql)]
     return found
 
 
-@pytest.mark.parametrize(
-    "path",
-    sorted(db.MIGRATIONS_DIR.glob("*/*.sql")),
-    ids=lambda p: f"{p.parent.name}/{p.name}",
-)
+def _rel(path: Path) -> str:
+    return f"{path.parent.name}/{path.name}"
+
+
+@pytest.mark.parametrize("path", sorted(db.MIGRATIONS_DIR.glob("*/*.sql")), ids=_rel)
 def test_migrations_are_additive(path: Path) -> None:
     # Rollback policy (README): the previous image must run on this schema, so nothing it reads
     # may be dropped or renamed, and nothing it writes may start failing.
-    assert _not_rollback_safe(path.read_text(encoding="utf-8")) == []
+    text = path.read_text(encoding="utf-8")
+    assert _not_rollback_safe(text, grandfathered=_rel(path) in _GRANDFATHERED) == []
+
+
+def test_grandfathered_and_shipped_migrations_exist() -> None:
+    present = {_rel(p) for p in db.MIGRATIONS_DIR.glob("*/*.sql")}
+    assert set(_GRANDFATHERED) <= set(_SHIPPED_SHA256) <= present
+
+
+@pytest.mark.parametrize(("name", "sha256"), sorted(_SHIPPED_SHA256.items()))
+def test_shipped_migrations_are_never_edited(name: str, sha256: str) -> None:
+    assert hashlib.sha256((db.MIGRATIONS_DIR / name).read_bytes()).hexdigest() == sha256
 
 
 @pytest.mark.parametrize(
