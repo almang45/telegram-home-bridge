@@ -8,8 +8,9 @@ OnFailure=tg-bridge-notify@%n.service
 Type=oneshot
 ExecStartPre=/usr/bin/mkdir -p %h/.local/share/tg-bridge/backups
 # SQLite's online backup API inside the image: WAL-safe while the bridge runs, no host sqlite3.
+# --tz=local: snapshots are named by the host's date, not UTC.
 ExecStart=/usr/bin/podman run --rm --no-healthcheck --read-only --cap-drop=ALL --security-opt=no-new-privileges \
-  --network=none --userns=keep-id:uid=10001,gid=10001 \
+  --network=none --userns=keep-id:uid=10001,gid=10001 --tz=local \
   -v %h/.local/share/tg-bridge/data:/data:z \
   -v %h/.local/share/tg-bridge/backups:/backup:z \
   --entrypoint bridge-backup localhost/tg-bridge:latest run

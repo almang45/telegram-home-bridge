@@ -3,6 +3,8 @@
     bridge-backup run                 # every DB under $BRIDGE_DATA_DIR -> $BRIDGE_BACKUP_DIR
     bridge-backup today-digest DAY    # per calorie group: sha256 over every user's /today on DAY
 
+Snapshots are named by the local date: run the container with --tz=local.
+
 Run inside the bridge image (deploy/systemd/tg-bridge-backup.service): the host has no sqlite3.
 """
 
@@ -14,7 +16,7 @@ import os
 import shutil
 import sqlite3
 import sys
-from datetime import UTC, date, datetime
+from datetime import date
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -109,17 +111,31 @@ def run(source: Path, dest: Path, today: date) -> Path:
     return day
 
 
-def today_text(repo: CalorieRepository, user: User, day: date) -> str:
+def _open_read_only(path: Path) -> sqlite3.Connection:
+    """Never creates or migrates: the digest runs against the live data dir, mounted read-only."""
+    if not path.is_file():
+        raise BackupError(f"{path.name}: no such database")
+    # Read-only SQLite opens a WAL DB only through an existing -wal/-shm (the bridge runs). With
+    # no -wal file nobody is writing, so the DB file alone is complete.
+    flags = "mode=ro" if path.with_name(f"{path.name}-wal").exists() else "immutable=1"
+    conn = sqlite3.connect(f"{path.absolute().as_uri()}?{flags}", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def today_text(repo: CalorieRepository, user: User, day: date) -> tuple[str, int]:
+    """The /today reply and its meal count."""
     # Same steps as CalorieHandler._today, which must keep building its reply from render only.
     tz = ZoneInfo(user.tz)
     meals = repo.counted_meals(user.telegram_id, day, day, tz)
-    return render.today_text(meals, day=day, tz=tz, target_kcal=user.daily_target_kcal)
+    return render.today_text(meals, day=day, tz=tz, target_kcal=user.daily_target_kcal), len(meals)
 
 
 def today_digests(day: date) -> list[dict[str, object]]:
     """Per calorie group, a hash of every user's /today text: equal before and after a restore.
 
-    A hash, so the output carries no meal data or user ids.
+    A hash and counts, so the output carries no meal data or user ids. `meals` shows the day had
+    data at all: two empty days hash the same.
     """
     config_file = Path(os.environ.get("BRIDGE_CONFIG_FILE", "config/groups.yaml"))
     config = load_config(config_file, data_dir=data_dir(), handlers=REGISTRY.keys())
@@ -127,16 +143,24 @@ def today_digests(day: date) -> list[dict[str, object]]:
     for group in config.groups:
         if group.handler != "calorie" or group.db is None:
             continue
-        repo = CalorieRepository.open(group.db)
+        repo = CalorieRepository(_open_read_only(group.db))
+        meals = 0
         try:
             users = repo.users()
             digest = hashlib.sha256()
             for user in users:
-                digest.update(today_text(repo, user, day).encode() + b"\0")
+                text, count = today_text(repo, user, day)
+                digest.update(text.encode() + b"\0")
+                meals += count
         finally:
             repo.close()
         digests.append(
-            {"group": group.name, "users": len(users), "today_sha256": digest.hexdigest()}
+            {
+                "group": group.name,
+                "users": len(users),
+                "meals": meals,
+                "today_sha256": digest.hexdigest(),
+            }
         )
     return digests
 
@@ -151,7 +175,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     try:
         if args.command == "run":
-            run(data_dir(), backup_dir(), datetime.now(UTC).date())
+            run(data_dir(), backup_dir(), date.today())
         else:
             for line in today_digests(args.day):
                 print(json.dumps(line, sort_keys=True))

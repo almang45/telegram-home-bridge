@@ -62,9 +62,36 @@ def test_restore_of_the_latest_backup_gives_the_same_today(
     after = backup.today_digests(DAY)
 
     assert after == before
-    assert before[0]["users"] == 2
+    assert (before[0]["users"], before[0]["meals"]) == (2, 6)
     empty = backup.today_digests(DAY - timedelta(days=1))
     assert empty[0]["today_sha256"] != before[0]["today_sha256"]
+    assert empty[0]["meals"] == 0
+
+
+@pytest.mark.parametrize("bridge_running", [True, False])
+def test_digest_reads_a_read_only_data_dir_without_writing(
+    data: Path, bridge_running: bool
+) -> None:
+    live = _seed(data)
+    if not bridge_running:
+        live.close()  # the last connection checkpoints and removes -wal/-shm
+    files = sorted(p.name for p in data.iterdir())
+    data.chmod(0o555)
+    try:
+        [digest] = backup.today_digests(DAY)
+    finally:
+        data.chmod(0o755)
+        live.close()
+    assert digest["meals"] == 6
+    if not bridge_running:
+        assert sorted(p.name for p in data.iterdir()) == files
+
+
+def test_digest_never_creates_a_missing_db(data: Path) -> None:
+    with pytest.raises(SystemExit) as exc:
+        backup.main(["today-digest", DAY.isoformat()])
+    assert exc.value.code == backup.EXIT_FAILED
+    assert list(data.iterdir()) == []
 
 
 def test_retention_keeps_seven_daily_and_four_weekly(data: Path, tmp_path: Path) -> None:
@@ -121,7 +148,7 @@ def test_digest_command_prints_json_without_ids(
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line[0] == "{"]
     digests = [line for line in lines if "today_sha256" in line]
     assert digests == backup.today_digests(DAY)
-    assert set(digests[0]) == {"group", "users", "today_sha256"}
+    assert set(digests[0]) == {"group", "users", "meals", "today_sha256"}
 
 
 def test_digest_with_bad_config_exits_78(
@@ -145,5 +172,5 @@ async def test_digest_text_is_the_handlers_today_reply(data: Path, tmp_path: Pat
     user = repo.user(1)
     assert user is not None
     assert isinstance(reply, Reply)
-    assert reply.text == backup.today_text(repo, user, DAY)
+    assert reply.text == backup.today_text(repo, user, DAY)[0]
     repo.close()
