@@ -147,6 +147,8 @@ container but in neither `podman inspect` nor the unit files, read-only root, no
 `deck`-owned data, and exit 78 failing the unit without restarts. It refuses to run where a
 real install exists.
 
+Idle power measurement and tuning (optional, #30): [power-steamos.md](power-steamos.md).
+
 ## Operate
 
 | Task | Command |

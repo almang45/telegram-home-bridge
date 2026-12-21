@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Average the PSU's power reading (corsair-psu hwmon) over a window: power-sample [SECONDS]
+# Read-only; run as deck. For the before/after table in docs/power-steamos.md.
+set -euo pipefail
+
+seconds=${1:-300}
+hwmon=""
+for dir in /sys/class/hwmon/hwmon*; do
+  if [[ $(cat "$dir/name" 2>/dev/null) == corsairpsu ]]; then
+    hwmon=$dir
+    break
+  fi
+done
+if [[ -z $hwmon ]]; then
+  echo "no corsair-psu hwmon device: is the PSU's USB cable connected and the module loaded? (docs/power-steamos.md)" >&2
+  exit 1
+fi
+
+sum=0 min="" max=0
+for ((i = 0; i < seconds; i++)); do
+  uw=$(<"$hwmon/power1_input")   # microwatts
+  sum=$((sum + uw))
+  ((uw > max)) && max=$uw
+  if [[ -z $min ]] || ((uw < min)); then min=$uw; fi
+  sleep 1
+done
+printf 'samples=%d avg=%d.%01d W min=%d W max=%d W (%s, %s)\n' "$seconds" \
+  $((sum / seconds / 1000000)) $((sum / seconds % 1000000 / 100000)) \
+  $((min / 1000000)) $((max / 1000000)) "$(cat "$hwmon/name")" "$(date -Is)"
