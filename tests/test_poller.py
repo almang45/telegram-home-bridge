@@ -212,7 +212,7 @@ async def test_minutes_of_network_outage_make_one_admin_alert(
 
     monkeypatch.setattr(poller_mod, "_pause", fake_sleep)
     tg = FakeTelegram([make_update(1, text="after")])
-    # Twelve failed polls: about seven minutes of backoff on the fake clock.
+    # Twelve failed polls: 3.5 to 7 minutes of jittered backoff on the fake clock.
     tg.errors = [NetworkError("down")] * 12
     config = make_config(tmp_path, [group("a", GROUP_A)], admin_chat_id=admin)
     router = Router.build(config, REGISTRY, FakeModelClient(), core_repo, tmp_path, files=tg)
@@ -220,7 +220,7 @@ async def test_minutes_of_network_outage_make_one_admin_alert(
     poller = Poller(tg, bridge, core_repo, tmp_path / "hb", poll_timeout=1)
     await _run(poller, bridge, tg, replies=2)
 
-    assert clock[0] > 5 * 60
+    assert clock[0] > 3 * 60
     alerts = tg.texts(admin)
     assert len(alerts) == 1
     assert "unreachable" in alerts[0]
