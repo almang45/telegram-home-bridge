@@ -20,7 +20,7 @@ candidate=$(podman image inspect --format \
 rc=0
 result=$(podman auto-update --format '{{.Unit}} {{.Image}} {{.Updated}}') || rc=$?
 echo "$result"
-updated=$(awk '$1 == "tg-bridge.service" { print $NF }' <<<"$result")
+updated=$(awk '$1 == "tg-bridge.service" { $1 = $2 = ""; sub(/^ +/, ""); print }' <<<"$result")
 # Anything but true/false (rolled back, failed, no line, podman error) leaves the release unproven;
 # the unit fails so it shows (and alerts).
 if [[ $rc != 0 || ($updated != true && $updated != false) ]]; then

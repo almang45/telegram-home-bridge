@@ -257,6 +257,7 @@ def test_update_records_a_rolled_back_base_and_skips_the_prune(host: Host) -> No
     result = host.run(script=UPDATE)
     assert result.returncode == 1
     assert (host.state_dir / "failed-base").read_text() == "sha256:2\n"
+    assert 'result "rolled back"' in result.stderr
     assert not [c for c in host.calls() if c[:2] == ["image", "prune"]]
 
 
