@@ -53,8 +53,9 @@ and ASPM policy `powersupersave`, reports every write and fails if one did not a
 governor and EPP only under the `amd-pstate-epp` or `intel_pstate` driver
 (`cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_driver`), where the CPU still scales over its
 full range under `powersave` and EPP picks the trade-off. Under `acpi-cpufreq` and others,
-`powersave` pins the lowest frequency, so it prints a `skip` line instead. No cpufreq at all fails the
-unit.
+`powersave` pins the lowest frequency, so it prints a `skip` line instead; an explicit
+`GOVERNOR=` other than `powersave` (e.g. `schedutil`) is applied under every driver. No cpufreq at
+all fails the unit.
 
 ```sh
 sudo install -D -m 0755 -o root -g root deploy/power/power-tune /var/lib/tg-bridge/power-tune
@@ -67,7 +68,8 @@ systemctl status tg-bridge-power.service                # "set ..." lines, no FA
 The script lives under `/var` (persistent) and root-owned, so `deck` cannot change what root
 runs. SteamOS keeps `/etc` changes in an overlay under `/var`, so the unit survives OS updates;
 after each update check `systemctl is-enabled tg-bridge-power.service`. Different values:
-`/var/lib/tg-bridge/power.env` with e.g. `EPP=balance_power` or `ASPM=powersave`, one
+`/var/lib/tg-bridge/power.env` with e.g. `EPP=balance_power`, `ASPM=powersave` or `ASPM=skip`
+(leave the policy to the kernel, e.g. when the BIOS keeps ASPM control), one
 `KEY=value` per line (`GOVERNOR`, `EPP`, `ASPM` only, lowercase values; `#` comments). The file is
 parsed, not sourced: any other line fails the unit, so it cannot make root run anything. Undo:
 `sudo systemctl disable --now tg-bridge-power.service` and reboot.

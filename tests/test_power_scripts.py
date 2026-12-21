@@ -60,6 +60,27 @@ def test_tune_leaves_the_governor_alone_where_powersave_pins_the_minimum(
     assert f"driver {driver}" in result.stdout
 
 
+def test_tune_applies_an_explicit_governor_under_any_driver(tmp_path: Path) -> None:
+    cpu = _cpu(tmp_path, 0, "acpi-cpufreq")
+    _aspm(tmp_path)
+    (tmp_path / "power.env").write_text("GOVERNOR=schedutil\n")
+    result = _run("power-tune", tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (cpu / "scaling_governor").read_text() == "schedutil"
+    assert (cpu / "energy_performance_preference").read_text() == "performance\n"
+
+
+def test_tune_leaves_aspm_alone_with_aspm_skip(tmp_path: Path) -> None:
+    cpu, aspm = _cpu(tmp_path, 0, "amd-pstate-epp"), _aspm(tmp_path)
+    aspm.chmod(0o444)  # a write attempt would fail the run
+    (tmp_path / "power.env").write_text("ASPM=skip\n")
+    result = _run("power-tune", tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert aspm.read_text() == "[default] performance powersave powersupersave\n"
+    assert "skip ASPM" in result.stdout
+    assert (cpu / "scaling_governor").read_text() == "powersave"
+
+
 def test_tune_without_cpufreq_fails(tmp_path: Path) -> None:
     aspm = _aspm(tmp_path)
     result = _run("power-tune", tmp_path)
