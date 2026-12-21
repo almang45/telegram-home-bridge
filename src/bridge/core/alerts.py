@@ -9,7 +9,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 
-from telegram.error import TelegramError
+from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 
 from bridge.core.telegram_api import TelegramAPI
 from bridge.core.updates import Reply
@@ -70,7 +70,11 @@ class Alerter:
         self._pending[key] = text
 
     async def flush(self) -> None:
-        """Send pending alerts, oldest first; stops at the first failure and retries next time."""
+        """Send pending alerts, oldest first.
+
+        A transient failure stops the flush and retries next time; a permanent one (bot blocked or
+        removed, chat not found) drops that alert, or it would hold back every other one forever.
+        """
         if self._chat_id is None:
             return
         for key, text in list(self._pending.items()):
@@ -86,8 +90,17 @@ class Alerter:
             try:
                 await self._telegram.send(self._chat_id, None, Reply(text))
             except TelegramError as exc:
-                log.warning("alert.send_failed", extra={"alert": key, "error": type(exc).__name__})
-                return
+                # BadRequest is a NetworkError subclass in PTB, but retrying it cannot help.
+                if isinstance(exc, NetworkError | RetryAfter) and not isinstance(exc, BadRequest):
+                    log.warning(
+                        "alert.send_failed", extra={"alert": key, "error": type(exc).__name__}
+                    )
+                    return
+                log.error("alert.dropped", extra={"alert": key, "error": type(exc).__name__})
+                del self._pending[key]
+                # The cooldown also applies, so a broken admin chat logs once per key per hour.
+                self._sent_at[key] = now
+                continue
             del self._pending[key]
             self._sent_at[key] = now
             self._sent.append(now)

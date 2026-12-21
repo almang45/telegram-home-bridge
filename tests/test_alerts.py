@@ -1,5 +1,5 @@
 import pytest
-from telegram.error import NetworkError
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
 
 from bridge.core import alerts as alerts_mod
 from bridge.core.alerts import Alerter
@@ -52,6 +52,38 @@ async def test_failed_send_keeps_the_latest_text_for_the_next_flush() -> None:
         alerter.alert("k", f"attempt {n}")
         await alerter.flush()
     assert tg.texts(ADMIN) == ["attempt 3"]
+
+
+@pytest.mark.parametrize(
+    "error", [NetworkError("down"), TimedOut(), RetryAfter(5)], ids=lambda e: type(e).__name__
+)
+async def test_transient_errors_are_retried(error: Exception) -> None:
+    alerter, tg, _ = _alerter()
+    tg.send_errors = [error]
+    alerter.alert("k", "text")
+    await alerter.flush()
+    await alerter.flush()
+    assert tg.texts(ADMIN) == ["text"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [Forbidden("bot was blocked by the user"), BadRequest("Chat not found")],
+    ids=lambda e: type(e).__name__,
+)
+async def test_permanent_errors_drop_the_alert_and_let_the_others_through(
+    error: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    alerter, tg, _ = _alerter()
+    tg.send_errors = [error]
+    alerter.alert("bad", "first")
+    alerter.alert("good", "second")
+    await alerter.flush()
+    assert tg.texts(ADMIN) == ["second"]
+    alerter.alert("bad", "first")  # inside the cooldown: not retried, not logged again
+    await alerter.flush()
+    assert tg.texts(ADMIN) == ["second"]
+    assert [r.getMessage() for r in caplog.records].count("alert.dropped") == 1
 
 
 async def test_threshold_counts_only_hits_inside_the_window() -> None:
