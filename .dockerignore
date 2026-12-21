@@ -3,4 +3,5 @@
 !uv.lock
 !README.md
 !src/
+!scripts/install_claude.py
 **/__pycache__
