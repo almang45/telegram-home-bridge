@@ -2,9 +2,9 @@
 # Off-box check of the Quadlet unit on any Linux host with rootless Podman >= 5 and a systemd user
 # session (e.g. `podman machine ssh`), never on a host running the real bridge.
 #   deploy/test/quadlet-smoke.sh IMAGE     IMAGE: a bundled image, e.g. localhost/tg-bridge:latest
-# Proves: generated unit, secrets reach the container but not `podman inspect`, Notify=healthy,
-# read-only rootfs, dropped capabilities, exit 78 failing the unit without restarts, and
-# tg-bridge-update rolling back an image that never becomes healthy.
+# Proves: generated unit, secrets reach the container but not `podman inspect` or the journal,
+# Notify=healthy, read-only rootfs, dropped capabilities, cgroup limits, exit 78 failing the unit
+# without restarts, and tg-bridge-update rolling back an image that never becomes healthy.
 set -euo pipefail
 
 image=${1:?usage: quadlet-smoke.sh IMAGE}
@@ -72,8 +72,10 @@ systemctl --user start tg-bridge.service || fail "unit did not become healthy"
 podman exec tg-bridge sh -c 'test -n "$TELEGRAM_BOT_TOKEN" && test -n "$CLAUDE_CODE_OAUTH_TOKEN"' \
   || fail "secrets not in the container environment"
 inspect=$(podman inspect tg-bridge)
+journal=$(journalctl --user -u tg-bridge.service --no-pager -o cat)
 for needle in "$telegram_token" "$claude_token"; do
   if grep -qF "$needle" <<<"$inspect"; then fail "secret value in podman inspect"; fi
+  if grep -qF "$needle" <<<"$journal"; then fail "secret value in the journal"; fi
   if grep -rqF "$needle" "$unit" "$unit.d" "$(systemctl --user show -p FragmentPath --value tg-bridge.service)"; then
     fail "secret value in a unit file"
   fi
@@ -82,7 +84,10 @@ podman exec tg-bridge sh -c 'touch /app/x' 2>/dev/null && fail "rootfs is writab
 [[ $(podman inspect --format '{{.EffectiveCaps}}' tg-bridge) == "[]" ]] || fail "capabilities not dropped"
 podman exec tg-bridge sh -c 'touch /data/probe && rm /data/probe' || fail "/data not writable"
 [[ $(stat -c %u "$data") == "$(id -u)" ]] || fail "data dir not owned by the host user"
-echo "ok: healthy, secrets hidden, read-only, no capabilities"
+cgroup=/sys/fs/cgroup$(systemctl --user show -p ControlGroup --value tg-bridge.service)
+[[ $(cat "$cgroup/memory.max") == 1073741824 && $(cat "$cgroup/cpu.max") == "200000 100000" ]] \
+  || fail "MemoryMax/CPUQuota not applied: cpu and memory not delegated to the user manager?"
+echo "ok: healthy, secrets hidden, read-only, no capabilities, limits applied"
 
 # Phase 2: the real entrypoint with a fake token exits 78; the unit must fail, not restart.
 systemctl --user stop tg-bridge.service
