@@ -58,8 +58,9 @@ closes the database. Exit codes: 0 clean stop, 78 bad config or rejected bot tok
 
 `shutdown_grace_s` defaults to `message_timeout_s` (270 s), so a running model call completes
 instead of being cancelled and billed again on replay. The service manager must wait longer than
-that before SIGKILL: set `TimeoutStopSec=300` in the systemd unit (Quadlet: `[Service]` section,
-M4), or `podman stop -t 300` / `podman run --stop-timeout 300` when running by hand. Podman's
+that before SIGKILL: the Quadlet unit sets `StopTimeout=300` and `TimeoutStopSec=330`
+([docs/deploy-steamos.md](docs/deploy-steamos.md)); use `podman stop -t 300` /
+`podman run --stop-timeout 300` when running by hand. Podman's
 default of 10 s would kill a busy bridge mid-call.
 
 ### Rolling back to an older image
@@ -153,7 +154,7 @@ options: [eval/README.md](eval/README.md).
 
 ## Local development
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.12.
+Requires [uv](https://docs.astral.sh/uv/), Python 3.12 and `shellcheck` (`make lint` checks `deploy/`).
 
 ```sh
 uv sync --locked
@@ -172,6 +173,8 @@ podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
 ```
 
 Backing up and restoring the databases: [docs/backup-restore.md](docs/backup-restore.md).
+Production install on SteamOS (rootless Quadlet, podman secrets, start at boot):
+[docs/deploy-steamos.md](docs/deploy-steamos.md).
 
 ## Configuration
 
@@ -229,7 +232,8 @@ never logged, and redacted from log lines. Do not also set `ANTHROPIC_API_KEY` o
   the binary must not be modified, and shipping it to others falls under the Commercial Terms),
   so the binary is never redistributed: build `bundled` yourself on the host that runs the bot
   (`make build`, or `podman build --format docker --target bundled -t telegram-home-bridge .`) and
-  run that image. The GHCR `runtime` image cannot call the model: it exits 78 with
+  run that image. The deploy host instead builds it on top of a released GHCR image with
+  `deploy/bin/tg-bridge-build`, using the same pinned installer (`scripts/install_claude.py`). The GHCR `runtime` image cannot call the model: it exits 78 with
   `claude CLI not found on PATH`.
 
 Local run: install Claude Code (`curl -fsSL https://claude.ai/install.sh | bash`), then
