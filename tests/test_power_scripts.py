@@ -70,6 +70,17 @@ def test_tune_applies_an_explicit_governor_under_any_driver(tmp_path: Path) -> N
     assert (cpu / "energy_performance_preference").read_text() == "performance\n"
 
 
+def test_tune_skips_epp_under_the_performance_governor(tmp_path: Path) -> None:
+    cpu = _cpu(tmp_path, 0, "amd-pstate-epp")
+    _aspm(tmp_path)
+    (cpu / "energy_performance_preference").chmod(0o444)  # EBUSY on real hardware
+    (tmp_path / "power.env").write_text("GOVERNOR=performance\n")
+    result = _run("power-tune", tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (cpu / "scaling_governor").read_text() == "performance"
+    assert "governor performance" in result.stdout
+
+
 def test_tune_leaves_aspm_alone_with_aspm_skip(tmp_path: Path) -> None:
     cpu, aspm = _cpu(tmp_path, 0, "amd-pstate-epp"), _aspm(tmp_path)
     aspm.chmod(0o444)  # a write attempt would fail the run

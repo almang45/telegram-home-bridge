@@ -51,7 +51,12 @@ else
     # behave the same under every driver, so an override is always applied.
     if [[ $driver == amd-pstate-epp || $driver == intel_pstate ]]; then
       write "$GOVERNOR" "$cpu/scaling_governor"
-      write "$EPP" "$cpu/energy_performance_preference"
+      # The performance governor pins EPP to performance; any other value fails with EBUSY.
+      if [[ $GOVERNOR == performance ]]; then
+        echo "skip $cpu EPP: governor performance"
+      else
+        write "$EPP" "$cpu/energy_performance_preference"
+      fi
       continue
     fi
     if [[ $GOVERNOR == powersave ]]; then
