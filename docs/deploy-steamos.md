@@ -329,6 +329,8 @@ Verify on the box:
 3. Network: with the bridge running, turn Wi-Fi/Ethernet off for 3 minutes, then on again:
    exactly one "Telegram API was unreachable" message arrives within a minute.
 
+Idle power measurement and tuning (optional, #30): [power-steamos.md](power-steamos.md).
+
 ## Operate
 
 | Task | Command |

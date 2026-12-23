@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Idle power tunables (#30): CPU governor + EPP, PCIe ASPM policy. Writes sysfs, so it runs as
+# root from tg-bridge-power.service; installed root-owned to /var/lib/tg-bridge/power-tune.
+# Override with /var/lib/tg-bridge/power.env (GOVERNOR=, EPP=, ASPM=). Every write is reported;
+# any failure exits non-zero so the unit shows failed.
+set -euo pipefail
+
+sys=${TG_BRIDGE_SYSFS:-/sys}
+env_file=${TG_BRIDGE_POWER_ENV:-/var/lib/tg-bridge/power.env}
+GOVERNOR=powersave
+EPP=power
+ASPM=powersupersave
+# Parsed, not sourced: this runs as root, so the file may only set these three values.
+if [[ -f $env_file ]]; then
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ -z $line || $line == \#* ]] && continue
+    if [[ $line =~ ^(GOVERNOR|EPP|ASPM)=([a-z_]+)$ ]]; then
+      printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
+    else
+      echo "FAILED $env_file: not KEY=value with KEY one of GOVERNOR, EPP, ASPM: $line" >&2
+      exit 1
+    fi
+  done <"$env_file"
+fi
+
+failed=0
+write() {
+  local value=$1 path=$2
+  if [[ ! -e $path ]]; then
+    echo "skip $path: not present on this kernel/CPU"
+    return
+  fi
+  if printf '%s' "$value" 2>/dev/null >"$path"; then
+    echo "set $path=$value"
+  else
+    echo "FAILED $path=$value (current: $(cat "$path" 2>/dev/null || echo unreadable))" >&2
+    failed=1
+  fi
+}
+
+shopt -s nullglob
+cpus=("$sys"/devices/system/cpu/cpu[0-9]*/cpufreq)
+if ((${#cpus[@]} == 0)); then
+  echo "FAILED governor/EPP: no cpufreq on this machine" >&2
+  failed=1
+else
+  for cpu in "${cpus[@]}"; do
+    driver=$(cat "$cpu/scaling_driver" 2>/dev/null || echo unknown)
+    # Only these drivers scale within the full range under powersave (EPP picks the point); under
+    # acpi-cpufreq and the like, powersave pins the lowest frequency. Other governors (schedutil)
+    # behave the same under every driver, so an override is always applied.
+    if [[ $driver == amd-pstate-epp || $driver == intel_pstate ]]; then
+      write "$GOVERNOR" "$cpu/scaling_governor"
+      # The performance governor pins EPP to performance; any other value fails with EBUSY.
+      if [[ $GOVERNOR == performance ]]; then
+        echo "skip $cpu EPP: governor performance"
+      else
+        write "$EPP" "$cpu/energy_performance_preference"
+      fi
+      continue
+    fi
+    if [[ $GOVERNOR == powersave ]]; then
+      echo "skip $cpu governor: driver $driver, powersave would pin the minimum frequency"
+    else
+      write "$GOVERNOR" "$cpu/scaling_governor"
+    fi
+    echo "skip $cpu EPP: driver $driver has no EPP"
+  done
+fi
+if [[ $ASPM == skip ]]; then
+  echo "skip ASPM policy: ASPM=skip in $env_file"
+else
+  # Fails when the BIOS keeps ASPM control (enable ASPM in the BIOS first, docs/power-steamos.md).
+  write "$ASPM" "$sys/module/pcie_aspm/parameters/policy"
+fi
+exit "$failed"

@@ -1,0 +1,14 @@
+# /etc/systemd/system/tg-bridge-power.service (system unit: sysfs is root-only, a user unit
+# cannot write it). SteamOS keeps /etc changes across updates in its /var overlay; check after
+# each update (docs/power-steamos.md).
+[Unit]
+Description=Idle power tunables for the tg-bridge host (#30)
+After=sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/var/lib/tg-bridge/power-tune
+
+[Install]
+WantedBy=multi-user.target
