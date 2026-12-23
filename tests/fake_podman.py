@@ -11,7 +11,11 @@ State = dict[str, Any]
 
 
 def _image(state: State, ref: str) -> dict[str, Any]:
-    image: dict[str, Any] = state["images"][ref]
+    # Untagged images stay addressable by ID, as in podman.
+    by_id = state.get("untagged", {}) | {
+        i.get("id", i["digest"]): i for i in state["images"].values()
+    }
+    image: dict[str, Any] = state["images"].get(ref) or by_id[ref]
     return image
 
 
@@ -21,10 +25,19 @@ def _inspect(state: State, fmt: str, ref: str) -> str:
     image = _image(state, ref)
     if "RepoDigests" in fmt:
         return "".join(f"{d}\n" for d in image.get("repo_digests", []))
+    if fmt == "{{.Id}}":
+        return str(image.get("id", image["digest"])) + "\n"
     if ".Digest" in fmt:
         return str(image["digest"]) + "\n"
     label = fmt.split('"')[1]
     return str(image.get("labels", {}).get(label, "<no value>")) + "\n"
+
+
+def _tag(state: State, src: str, dst: str) -> None:
+    if dst in state["images"]:
+        old = state["images"][dst]
+        state.setdefault("untagged", {})[old.get("id", old["digest"])] = old
+    state["images"][dst] = dict(_image(state, src))
 
 
 def _build(state: State, args: list[str]) -> None:
@@ -60,11 +73,19 @@ def main(argv: list[str]) -> None:
                 if ref not in state["images"]:
                     sys.exit(1)
             case ["tag", src, dst]:
-                state["images"][dst] = dict(_image(state, src))
+                _tag(state, src, dst)
+            case ["untag", ref, name]:
+                assert ref == name, "untag without the name drops every tag"
+                del state["images"][name]
             case ["build", *rest]:
                 _build(state, rest)
             case _:
                 out = state.get("outputs", {}).get(" ".join(argv[:2]), "")
+                code = state.get("exit_codes", {}).get(" ".join(argv[:2]), 0)
+                if code:
+                    sys.stdout.write(out)
+                    path.write_text(json.dumps(state))
+                    sys.exit(code)
     finally:
         path.write_text(json.dumps(state))
     sys.stdout.write(out)

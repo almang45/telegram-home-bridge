@@ -7,7 +7,7 @@ lint:
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run mypy
-	shellcheck $(shell grep -rl '^#!/usr/bin/env bash' deploy)
+	shellcheck $(shell grep -rl '^#!/usr/bin/env bash' deploy scripts)
 
 test:
 	uv run pytest

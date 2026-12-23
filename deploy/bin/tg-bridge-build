@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 # Build the local bundled image from a published runtime image: tg-bridge-build [IMAGE_REF]
 # IMAGE_REF defaults to TG_BRIDGE_IMAGE, e.g. ghcr.io/almang45/telegram-home-bridge:0.4.0 or @sha256:...
+# A no-op while ~/.local/state/tg-bridge/hold exists, when the local image was already built from
+# the same runtime image, or when that runtime image was rolled back before (failed-base).
 set -euo pipefail
 
 ref=${1:-${TG_BRIDGE_IMAGE:?set TG_BRIDGE_IMAGE or pass an image reference}}
 local_image=${TG_BRIDGE_LOCAL_IMAGE:-localhost/tg-bridge:latest}
+previous_image=${local_image%:*}:previous
+next_image=${local_image%:*}:next
+state_dir=${TG_BRIDGE_STATE_DIR:-$HOME/.local/state/tg-bridge}
+pull_tries=${TG_BRIDGE_PULL_TRIES:-10}
+pull_wait_s=${TG_BRIDGE_PULL_WAIT_S:-30}
 build_dir=${TG_BRIDGE_BUILD_DIR:-$HOME/.local/share/tg-bridge/build}
 label=io.github.almang45.tg-bridge
 
@@ -12,7 +19,30 @@ label=io.github.almang45.tg-bridge
 name=${ref%%@*}
 if [[ ${name##*/} == *:* ]]; then name=${name%:*}; fi
 
-podman pull "$ref"
+if [[ -e $state_dir/hold ]]; then
+  echo "$state_dir/hold exists: keeping $local_image, not building $ref"
+  exit 0
+fi
+
+# One build at a time (timer and a manual run): the second waits, then finds it up to date.
+# flock is util-linux, part of the SteamOS base image.
+# tg-bridge-update already holds it (TG_BRIDGE_LOCKED); 15 min stays well inside its 2 h timeout.
+mkdir -p "$state_dir"
+if [[ -z ${TG_BRIDGE_LOCKED:-} ]]; then
+  exec 9>"$state_dir/lock"
+  flock -w 900 9 || { echo "tg-bridge-build: another build holds $state_dir/lock" >&2; exit 1; }
+fi
+
+# A run missed while the device was off starts at boot, often before the network is up.
+for ((try = 1; ; try++)); do
+  if podman pull "$ref"; then break; fi
+  if ((try >= pull_tries)); then
+    echo "tg-bridge-build: pulling $ref failed $try times" >&2
+    exit 1
+  fi
+  sleep "$pull_wait_s"
+done
+base_id=$(podman image inspect --format '{{.Id}}' "$ref")
 if [[ $ref == *@sha256:* ]]; then
   base=$ref
 else
@@ -29,6 +59,18 @@ else
     exit 1
   else
     base=$candidates
+  fi
+fi
+
+if [[ -f $state_dir/failed-base && $(<"$state_dir/failed-base") == "$base_id" ]]; then
+  echo "$base was rolled back before: not building it again until $ref moves on"
+  exit 0
+fi
+if podman image exists "$local_image"; then
+  built_from=$(podman image inspect --format "{{index .Config.Labels \"$label.base-id\"}}" "$local_image")
+  if [[ $built_from == "$base_id" ]]; then
+    echo "$local_image is up to date with $base"
+    exit 0
   fi
 fi
 
@@ -58,5 +100,11 @@ podman build --format docker --pull=never \
   --build-arg "BASE=$base" \
   --label "$label.base=$base" \
   --label "$label.claude-version=$have_version" \
-  -t "$local_image" -f "$build_dir/Containerfile" "$build_dir"
+  --label "$label.base-id=$base_id" \
+  -t "$next_image" -f "$build_dir/Containerfile" "$build_dir"
+# Only a finished build moves the tags, so a failed one keeps :latest and :previous as they were.
+# :previous is for a manual rollback (docs/deploy-steamos.md); auto-update rolls back on its own.
+if podman image exists "$local_image"; then podman tag "$local_image" "$previous_image"; fi
+podman tag "$next_image" "$local_image"
+podman untag "$next_image" "$next_image"
 echo "built $local_image from $base"

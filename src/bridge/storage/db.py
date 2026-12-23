@@ -52,7 +52,16 @@ def migrate(conn: sqlite3.Connection, directory: Path) -> int:
         " applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))"
     )
     version = current_version(conn)
-    for number, path in discover(directory):
+    migrations = discover(directory)
+    if version > len(migrations):
+        # A rolled-back image on a newer release's DB: safe because migrations are additive only
+        # (README, "Rolling back"), so the newer tables and columns are ignored here.
+        log.warning(
+            "schema.newer_than_code",
+            extra={"schema": directory.name, "version": version, "known": len(migrations)},
+        )
+        return version
+    for number, path in migrations:
         if number <= version:
             continue
         sql = path.read_text(encoding="utf-8")

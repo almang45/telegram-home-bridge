@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Prints true when TAG is a final release (vX.Y.Z) and the highest one in the `git ls-remote
+# --tags` listing on stdin, else false. CI moves the deploy host's `stable` channel only then.
+#   git ls-remote --tags --refs "$url" | scripts/is-latest-release v1.2.3
+set -euo pipefail
+
+tag=${1:?usage: is-latest-release TAG < ls-remote-output}
+final='^v[0-9]+\.[0-9]+\.[0-9]+$'
+# grep, not awk -v: awk unescapes the pattern, turning \. into any character (v12345 would match).
+# grep's exit 1 only means no final tag yet.
+highest=$(sed 's|.*refs/tags/||' | { grep -E "$final" || [[ $? == 1 ]]; } | sort -V | tail -n 1)
+if [[ $tag =~ $final && $tag == "$highest" ]]; then echo true; else echo false; fi

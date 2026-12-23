@@ -3,8 +3,8 @@
 # session (e.g. `podman machine ssh`), never on a host running the real bridge.
 #   deploy/test/quadlet-smoke.sh IMAGE     IMAGE: a bundled image, e.g. localhost/tg-bridge:latest
 # Proves: generated unit, secrets reach the container but not `podman inspect` or the journal,
-# Notify=healthy, read-only rootfs, dropped capabilities, cgroup limits, and exit 78 failing the
-# unit without restarts.
+# Notify=healthy, read-only rootfs, dropped capabilities, cgroup limits, exit 78 failing the unit
+# without restarts, and tg-bridge-update rolling back an image that never becomes healthy.
 set -euo pipefail
 
 image=${1:?usage: quadlet-smoke.sh IMAGE}
@@ -34,9 +34,12 @@ cleanup() {
   rm -rf "$unit" "$unit.d" "$config" "$notify_unit"
   podman unshare rm -rf "$HOME/.local/share/tg-bridge/data"
   podman secret rm tg-bridge-telegram-token tg-bridge-claude-token >/dev/null 2>&1 || true
-  podman rmi localhost/tg-bridge:smoke >/dev/null 2>&1 || true
+  podman rmi -i localhost/tg-bridge:smoke localhost/tg-bridge:smoke-good localhost/tg-bridge:smoke-bad \
+    >/dev/null 2>&1 || true
+  rm -rf "$work"
   systemctl --user daemon-reload
 }
+work=$(mktemp -d)
 trap cleanup EXIT
 
 fail() {
@@ -112,4 +115,34 @@ for _ in $(seq 30); do
 done
 notified || fail "OnFailure did not run bridge-notify"
 echo "ok: OnFailure ran the notifier"
+
+# Phase 3: an update to an image that never beats is rolled back to the running one.
+standin() {
+  printf 'FROM %s\nENTRYPOINT ["python", "-c", "import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); [(%s, time.sleep(2)) for _ in iter(int, 1)]"]\n' \
+    "$image" "$1"
+}
+standin "pathlib.Path('/tmp/bridge-heartbeat').touch()" | podman build -q --format docker -t localhost/tg-bridge:smoke-good -f - "$work" >/dev/null
+standin "None" | podman build -q --format docker --label io.github.almang45.tg-bridge.base-id=smoke-bad \
+  -t localhost/tg-bridge:smoke-bad -f - "$work" >/dev/null
+mkdir -p "$unit.d"
+printf '[Container]\nHealthInterval=2s\nHealthStartPeriod=0s\n' > "$unit.d/fast-health.conf"
+podman tag localhost/tg-bridge:smoke-good localhost/tg-bridge:smoke
+systemctl --user reset-failed tg-bridge.service
+systemctl --user daemon-reload
+systemctl --user start tg-bridge.service || fail "good image did not become healthy"
+good=$(podman inspect --format '{{.Image}}' tg-bridge)
+
+# The real update script, with the image build replaced by a retag to the broken image.
+cp "$here/bin/tg-bridge-update" "$work/"
+printf '#!/usr/bin/env bash\npodman tag localhost/tg-bridge:smoke-bad localhost/tg-bridge:smoke\n' > "$work/tg-bridge-build"
+chmod +x "$work/tg-bridge-build"
+if TG_BRIDGE_LOCAL_IMAGE=localhost/tg-bridge:smoke TG_BRIDGE_STATE_DIR=$work/state "$work/tg-bridge-update"; then
+  fail "tg-bridge-update did not report the rollback"
+fi
+[[ $(<"$work/state/failed-base") == smoke-bad ]] || fail "rolled-back base not recorded"
+systemctl --user is-active --quiet tg-bridge.service || fail "bridge not running after rollback"
+[[ $(podman inspect --format '{{.Image}}' tg-bridge) == "$good" ]] || fail "not back on the good image"
+[[ $(podman image inspect --format '{{.Id}}' localhost/tg-bridge:smoke) == "$good" ]] \
+  || fail "tag not moved back to the good image"
+echo "ok: unhealthy update rolled back"
 echo "PASS"

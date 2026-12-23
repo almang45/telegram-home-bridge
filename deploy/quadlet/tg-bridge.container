@@ -15,6 +15,9 @@ ContainerName=tg-bridge
 # Built on this host by tg-bridge-build; no registry image contains the Claude Code CLI.
 Image=localhost/tg-bridge:latest
 Pull=never
+# `podman auto-update` (tg-bridge-update) restarts on a newly built local image and rolls back
+# to the previous one when the new one does not become healthy (Notify=healthy).
+AutoUpdate=local
 # Values live in podman's secret store only; the unit and `podman inspect` name them, nothing more.
 Secret=tg-bridge-telegram-token,type=env,target=TELEGRAM_BOT_TOKEN
 Secret=tg-bridge-claude-token,type=env,target=CLAUDE_CODE_OAUTH_TOKEN

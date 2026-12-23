@@ -16,13 +16,15 @@ from bridge.storage.calorie_repo import (
     NewMeal,
 )
 from bridge.storage.db import current_version, discover, open_db
+from tests.next_release import prepare_schema
 
 WIB = ZoneInfo("Asia/Jakarta")
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> Iterator[CalorieRepository]:
+def repo(tmp_path: Path, schema: str) -> Iterator[CalorieRepository]:
+    prepare_schema(tmp_path / "calorie.db", CALORIE_MIGRATIONS, schema)
     r = CalorieRepository.open(tmp_path / "calorie.db")
     r.ensure_user(1, "a", 2000, "Asia/Jakarta")
     yield r

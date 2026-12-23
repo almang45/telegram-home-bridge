@@ -145,6 +145,15 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - id: channel
+        # `stable` follows the highest final release only: a backport tag (v0.4.1 after v0.5.0)
+        # must not move the deploy host back to an older release and schema.
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          stable=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" | scripts/is-latest-release "$REF_NAME")
+          echo "stable=$stable" >> "$GITHUB_OUTPUT"
       - id: installer
         # The deploy host refuses to bundle from a stale build dir (deploy/bin/tg-bridge-build):
         # these labels say which installer this release expects. Strings only, never the binary.
@@ -161,10 +170,14 @@ jobs:
           labels: |
             io.github.almang45.tg-bridge.claude-version=${{ steps.installer.outputs.version }}
             io.github.almang45.tg-bridge.installer-sha256=${{ steps.installer.outputs.sha256 }}
+          # `stable` is the channel the deploy host follows (docs/deploy-steamos.md): moved only by
+          # the highest final release (step `channel`), and only here, after lint, test, build
+          # and scan passed for it.
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=long
+            type=raw,value=stable,enable=${{ steps.channel.outputs.stable == 'true' }}
       - id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
