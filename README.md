@@ -65,9 +65,30 @@ default of 10 s would kill a busy bridge mid-call.
 
 ### Rolling back to an older image
 
-Migrations only move forward, and an older image starts fine on a newer `core.db` (it ignores
-columns and tables it does not know). Two of them change behaviour, so clean up first, with the
-bridge stopped:
+Policy: **release N runs on the schema of release N+1**, so the previous image is always a safe
+rollback target (automatic rollback: [docs/deploy-steamos.md](docs/deploy-steamos.md)).
+
+- Migrations are additive only: new tables, new columns (nullable or with a `DEFAULT`), new
+  indexes. Never `DROP`, `RENAME` or another `ALTER TABLE` form; removing something takes two
+  releases (stop using it, then drop it once the release that still reads it is gone).
+  `UNIQUE`, `CHECK`, `REFERENCES`, triggers and data rewrites (`UPDATE`, `DELETE`) can make the
+  previous release's writes fail too: a new migration may use them only with a
+  `-- rollback-safe: <why>` line saying why the previous release is not affected.
+  `test_migrations_are_additive` fails on any other statement. Migrations shipped before this
+  rule carry their reason in `_GRANDFATHERED` in `tests/test_storage.py` instead.
+- A released migration is never edited: a database that ran it never runs it again.
+  `test_shipped_migrations_are_never_edited` pins the sha256 of every shipped file; add new
+  files to `_SHIPPED_SHA256` when they are released.
+- Repository code names its columns, so extra ones are ignored. Every repository test also runs
+  on a "next release" schema with a new column on each table and a new table
+  (`tests/next_release.py`).
+- An image that finds a `schema_version` newer than its own migrations does not fail or migrate:
+  it logs `schema.newer_than_code` (WARNING, with `version` and `known`) and runs.
+- Rolling back further than one release is not covered by the policy: check each migration in
+  between first.
+
+An older image starts fine on a newer `core.db`. Two existing migrations change behaviour, so
+clean up first, with the bridge stopped:
 
 - `0004_inbox_dead_letter`: an image without it replays dead-lettered rows, fails on the first
   one and crash-loops. Delete them: `sqlite3 /data/core.db "DELETE FROM inbox WHERE failed_at IS
@@ -172,13 +193,17 @@ podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
   -v bridge-data:/data telegram-home-bridge:dev
 ```
 
-Backing up and restoring the databases: [docs/backup-restore.md](docs/backup-restore.md).
+Backing up and restoring the databases: [docs/backup-restore.md](docs/backup-restore.md). On the deploy host the daily backup unit
+fails, and alerts once a day, until the off-site copy is configured or turned off with
+`TG_BRIDGE_OFFSITE=off`.
 Production install on SteamOS (rootless Quadlet, podman secrets, start at boot):
 [docs/deploy-steamos.md](docs/deploy-steamos.md).
 
 ## Configuration
 
 Copy `config/groups.example.yaml` to `config/groups.yaml` (git-ignored) and fill in real ids.
+Optional `admin_chat_id`: a chat outside `groups` that receives operator alerts
+([docs/deploy-steamos.md](docs/deploy-steamos.md#alerts-to-the-admin-chat-29)).
 The file is validated at start (unique `chat_id`/`thread_id`, registered handler, `db` under the
 data dir, known `tz`); any error is logged with the offending field and the process exits 78.
 

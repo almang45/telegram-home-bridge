@@ -14,6 +14,10 @@ needs only Podman, systemd and `tar`, which SteamOS ships.
 | `~/.local/share/tg-bridge/data/` | `/data`: SQLite databases, Claude Code CLI config |
 | `~/.local/share/tg-bridge/build/Containerfile` | recipe of the local image ([`deploy/bundled/Containerfile`](../deploy/bundled/Containerfile)) |
 | `~/.local/bin/tg-bridge-build` | builds the local image ([`deploy/bin/tg-bridge-build`](../deploy/bin/tg-bridge-build)) |
+| `~/.local/bin/tg-bridge-update`, `~/.config/systemd/user/tg-bridge-update.{service,timer}` | daily update with rollback ([`deploy/bin/tg-bridge-update`](../deploy/bin/tg-bridge-update), [`deploy/systemd/`](../deploy/systemd)) |
+| `~/.config/systemd/user/tg-bridge-notify@.service` | admin alert when a unit fails ([`deploy/systemd/`](../deploy/systemd)) |
+| `~/.config/systemd/user/tg-bridge-backup.{service,timer}`, `~/.local/bin/tg-bridge-offsite` | daily backup ([backup-restore.md](backup-restore.md)) |
+| `~/.local/share/tg-bridge/backups/` | local snapshots, 7 daily + 4 weekly |
 | podman secrets `tg-bridge-telegram-token`, `tg-bridge-claude-token` | the two tokens, in `~/.local/share/containers/storage/secrets` |
 
 ## Why the host builds its own image
@@ -71,6 +75,9 @@ install -D -m 0644 deploy/quadlet/tg-bridge.container ~/.config/containers/syste
 install -D -m 0644 deploy/bundled/Containerfile ~/.local/share/tg-bridge/build/Containerfile
 install -D -m 0644 scripts/install_claude.py ~/.local/share/tg-bridge/build/install_claude.py
 install -D -m 0755 deploy/bin/tg-bridge-build ~/.local/bin/tg-bridge-build
+install -D -m 0755 deploy/bin/tg-bridge-update ~/.local/bin/tg-bridge-update
+install -D -m 0644 -t ~/.config/systemd/user deploy/systemd/tg-bridge-update.service deploy/systemd/tg-bridge-update.timer
+install -D -m 0644 deploy/systemd/tg-bridge-notify@.service ~/.config/systemd/user/tg-bridge-notify@.service
 install -d -m 0700 ~/.config/tg-bridge ~/.local/share/tg-bridge/data
 ```
 
@@ -181,6 +188,146 @@ ssh`): the generated service, healthy start via `Notify=healthy`, secrets presen
 container but in neither `podman inspect` nor the unit files, read-only root, no capabilities,
 `deck`-owned data, and exit 78 failing the unit without restarts. It refuses to run where a
 real install exists.
+
+## Updates and rollback (#27)
+
+```
+v* tag -> CI lint, test, build, scan -> push ghcr.io/almang45/telegram-home-bridge:{x.y.z, x.y, sha-...}
+                                        and moves :stable (highest final release only: not v1.2.0-rc1, not a backport)
+04:00 tg-bridge-update.timer -> tg-bridge-build :stable   no-op while ~/.local/state/tg-bridge/hold exists;
+                                                          pull (10 tries, 30 s apart); no-op if already
+                                                          built from it or rolled back from it before;
+                                                          else build :next, then :latest -> :previous,
+                                                          :next -> :latest
+                             -> podman auto-update        AutoUpdate=local: restart tg-bridge on the
+                                                          new :latest; it must become healthy within
+                                                          TimeoutStartSec, else podman re-tags the old
+                                                          image and restarts on it (rollback)
+                             -> rollback: record the base in ~/.local/state/tg-bridge/failed-base,
+                                fail the unit (admin alert)
+                             -> success: podman image prune (untagged bridge images only)
+```
+
+CI never builds the bundled target, so the Claude Code CLI only ever exists on this host.
+A stopped bridge is not updated (the run logs "tg-bridge not running: skipping update"):
+`podman auto-update` only restarts running units, so the new image would start later without the
+health-gated rollback. One build runs at a time (`flock` on `~/.local/state/tg-bridge/lock`, held across build and
+`podman auto-update`; a second run waits up to 15 minutes, then fails). Any outcome other than a clean update or no change (rollback, a failed
+`podman auto-update`) fails the unit; if this run built a new release, it also records it in
+`failed-base` and puts `:previous` back on the image before the update.
+`Persistent=true` runs a missed update at the next boot, usually before the network is up, so
+`tg-bridge-build` retries the pull for about 5 minutes. A failed build leaves `:latest` and
+`:previous` untouched. A rollback fails `tg-bridge-update.service` (see
+`systemctl --user status tg-bridge-update`) while the bridge keeps running on the old image, and
+records the broken release's base in `~/.local/state/tg-bridge/failed-base`: the next runs skip
+that release and try again only once `:stable` moves to a new one. To retry the same release
+anyway (e.g. after fixing the host), `rm ~/.local/state/tg-bridge/failed-base`. `podman
+auto-update` also updates other containers of `deck` that carry an `AutoUpdate` label, if any.
+
+Enable it:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now tg-bridge-update.timer
+systemctl --user list-timers tg-bridge-update.timer
+systemctl --user start tg-bridge-update.service     # run once now; journalctl --user -u tg-bridge-update
+```
+
+Schema safety: release N runs on release N+1's database (README, "Rolling back to an older
+image"), so a rollback by one release never needs a restore.
+
+### Manual rollback
+
+To the image before the last update, held there so the next 04:00 run does not move it forward
+again:
+
+```sh
+mkdir -p ~/.local/state/tg-bridge && touch ~/.local/state/tg-bridge/hold
+podman tag localhost/tg-bridge:previous localhost/tg-bridge:latest
+systemctl --user restart tg-bridge
+```
+
+While `hold` exists, `tg-bridge-build` (and so the timer) changes nothing. Follow `:stable` again:
+`rm ~/.local/state/tg-bridge/hold`, then `systemctl --user start tg-bridge-update.service` or
+wait for the next run.
+
+To a specific release, pinned so the timer does not move it forward again (the digest is on the
+release's CI run summary, "Pushed `ghcr.io/...@sha256:...`", or
+`podman image inspect --format '{{index .Config.Labels "io.github.almang45.tg-bridge.base"}}' localhost/tg-bridge:previous`):
+
+If that release ships a different `install_claude.py`, refresh the build dir from it first
+("Upgrade the build dir", with that release's tag), or the build refuses it.
+
+```sh
+systemctl --user edit tg-bridge-update.service
+#   [Service]
+#   Environment=TG_BRIDGE_IMAGE=ghcr.io/almang45/telegram-home-bridge@sha256:<digest>
+systemctl --user start tg-bridge-update.service      # builds that release and switches to it
+```
+
+Unpin: `systemctl --user revert tg-bridge-update.service`, then start it again. More than one
+release back: read the migrations in between first (README).
+
+Disk use: a runtime image is about 200 MB and the Claude Code CLI adds about 200 MB. Steady
+state is `:latest` and `:previous` with their runtime images, about 1 GB at most (less when they
+share layers); an update briefly adds one more build. Each successful update ends with
+`podman image prune` for untagged images of this project only (label
+`org.opencontainers.image.source`), so replaced builds, rolled-back images and superseded runtime
+images do not pile up. `podman system df` shows the total.
+
+### Verify on the box (acceptance of #27)
+
+Off-box, phase 3 of `deploy/test/quadlet-smoke.sh` runs the real `tg-bridge-update` against an
+image that never becomes healthy and checks that tg-bridge is back on the previous image.
+On the box, with the bridge running and healthy:
+
+```sh
+good=$(podman inspect --format '{{.Image}}' tg-bridge)
+printf 'FROM localhost/tg-bridge:latest\nENV BRIDGE_HEARTBEAT_FILE=/nonexistent/heartbeat\n' \
+  | podman build --format docker -t localhost/tg-bridge:latest -f - ~/.local/share/tg-bridge/build
+podman auto-update                                   # tg-bridge.service ... rolled back (after ~2 min)
+[ "$(podman inspect --format '{{.Image}}' tg-bridge)" = "$good" ] && echo rolled back to the good image
+```
+
+The broken image cannot write its heartbeat, so its healthcheck never passes; it still polls
+for those two minutes. The rollback moves `:latest` back by itself.
+
+## Alerts to the admin chat (#29)
+
+Set `admin_chat_id` in `groups.yaml` to a chat that is not one of the groups, e.g. your private
+chat with the bot (its id is your Telegram user id; send the bot `/start` once so it may write
+to you) or a separate ops group with the bot in it. Unset, there are no alerts and the bridge
+logs `alerts.disabled` once at start. The bot never leaves or answers in the admin chat.
+
+| Alert | Raised by | When |
+|---|---|---|
+| unit failed: `tg-bridge.service` (failed start, crash loop past 5 starts in 15 min, bad config exit 78) | `OnFailure=` -> `tg-bridge-notify@` in a fresh container | works while the bridge container is dead |
+| unit failed: `tg-bridge-backup.service` (backup or off-site copy) | `OnFailure=` | once per failed run; every day until the off-site copy is configured or turned off (`TG_BRIDGE_OFFSITE=off`, [backup-restore.md](backup-restore.md)) |
+| repeated handler errors | bridge | 3 failures or timeouts of a group's messages (or failures of one scheduled job) within 15 min |
+| daily limit reached | bridge | first message refused by `limits.daily_model_calls`, once per group and day |
+| Telegram unreachable | poller | after 5 failed polls in a row; sent once polling works again |
+
+Deduplication and rate limit: one alert per kind (and group) per hour, at most 10 alerts per
+hour in total; alerts raised while Telegram is unreachable wait and are sent after the first
+good poll, repeats only update the waiting one. So a network outage of any length gives one
+message, not one per retry (`test_minutes_of_network_outage_make_one_admin_alert`). Alerts
+name groups, units and counts only: never message text, photos, model output, tokens or user
+ids. `OnFailure=` alerts come from systemd, which only fails a unit after its restarts are used
+up, so a crash loop gives one alert too.
+
+The notifier reads only `admin_chat_id` from `groups.yaml`, so a config the bridge rejects still
+alerts; a `groups.yaml` that is not valid YAML at all does not (the journal has it). A revoked or
+wrong bot token can never alert: every alert goes through that bot. A permanent send error (bot
+blocked or removed from the admin chat) drops the alert and logs `alert.dropped` at ERROR.
+
+Verify on the box:
+
+1. Config: `systemctl --user restart tg-bridge`; `journalctl --user -u tg-bridge -o cat | grep alerts.disabled`
+   prints nothing once `admin_chat_id` is set.
+2. Unit failure: `systemctl --user start tg-bridge-notify@test.service` sends
+   "tg-bridge host: test failed" to the admin chat.
+3. Network: with the bridge running, turn Wi-Fi/Ethernet off for 3 minutes, then on again:
+   exactly one "Telegram API was unreachable" message arrives within a minute.
 
 Idle power measurement and tuning (optional, #30): [power-steamos.md](power-steamos.md).
 

@@ -4,7 +4,7 @@ import asyncio
 import logging
 import random
 from collections.abc import Coroutine
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,10 +21,12 @@ BACKOFF_BASE_S = 1.0
 BACKOFF_MAX_S = 60.0
 # Well below the healthcheck's heartbeat threshold (90 s), so any wait reads as alive.
 HEARTBEAT_EVERY_S = 10.0
+# About 30 s of backoff: a blip stays in the log, an outage becomes one alert after it ends.
+OUTAGE_ALERT_AFTER = 5
 
 
 def backoff(attempt: int, rng: random.Random | None = None) -> float:
-    """Exponential backoff with full jitter in [cap/2, cap]."""
+    """Exponential backoff with equal jitter: uniform in [cap/2, cap]."""
     cap = min(BACKOFF_MAX_S, BACKOFF_BASE_S * 2**attempt)
     return cap * (0.5 + (rng or random).random() / 2)
 
@@ -44,6 +46,7 @@ class Poller:
         poll_timeout: int = POLL_TIMEOUT_S,
     ) -> None:
         self._telegram = telegram
+        self._alerts = bridge.alerts
         self._bridge = bridge
         self._repo = repo
         self._heartbeat = heartbeat
@@ -51,6 +54,7 @@ class Poller:
 
     async def run(self, stop: asyncio.Event) -> None:
         attempt = 0
+        down_since = datetime.now(UTC)
         replayed = await self._beating(self._bridge.replay_pending(), stop)
         log.info("poller.started", extra={"offset": self._repo.get_offset(), "replayed": replayed})
         while not stop.is_set():
@@ -66,15 +70,29 @@ class Poller:
                 raise
             except TelegramError as exc:
                 delay = backoff(attempt)
+                if attempt == 0:
+                    down_since = datetime.now(UTC)
                 attempt += 1
                 log.warning(
                     "poller.error",
                     extra={"error": type(exc).__name__, "attempt": attempt, "delay_s": delay},
                 )
+                if attempt >= OUTAGE_ALERT_AFTER:
+                    # Sent by the flush after the first good poll; repeats only update the count.
+                    self._alerts.alert(
+                        "telegram.unreachable",
+                        f"Telegram API was unreachable from {down_since:%Y-%m-%d %H:%M} UTC "
+                        f"({attempt} failed polls); polling works again.",
+                    )
             else:
                 attempt = 0
                 if updates is None:
                     break
+                try:
+                    await self._beating(self._alerts.flush(), stop)
+                except Exception:
+                    # A broken admin chat must never stop polling the groups.
+                    log.exception("alert.flush_failed")
                 if updates:
                     await self._beating(
                         self._bridge.receive(updates, updates[-1].update_id + 1), stop

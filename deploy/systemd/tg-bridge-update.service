@@ -1,0 +1,14 @@
+# ~/.config/systemd/user/tg-bridge-update.service, started by tg-bridge-update.timer.
+[Unit]
+Description=Build the bridge image from the stable channel and update tg-bridge
+Documentation=https://github.com/almang45/telegram-home-bridge/blob/master/docs/deploy-steamos.md
+# A rollback or failed build alerts the admin chat (tg-bridge-notify@.service, #29).
+OnFailure=tg-bridge-notify@%n.service
+
+[Service]
+Type=oneshot
+# Pin a release instead of following the channel: systemctl --user edit tg-bridge-update.service
+Environment=TG_BRIDGE_IMAGE=ghcr.io/almang45/telegram-home-bridge:stable
+ExecStart=%h/.local/bin/tg-bridge-update
+# The Claude Code download is ~200 MB.
+TimeoutStartSec=2h

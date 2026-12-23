@@ -61,6 +61,7 @@ async def test_run_end_to_end_with_calorie(
     assert "rendang" not in out
     assert env["TELEGRAM_BOT_TOKEN"] not in out
     assert lines[-1]["event"] == "bridge stopped"
+    assert "alerts.disabled" in {line["event"] for line in lines}
 
 
 async def test_serve_registers_signals_and_closes_bot(

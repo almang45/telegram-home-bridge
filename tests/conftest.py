@@ -5,7 +5,8 @@ from typing import Any
 
 import pytest
 
-from bridge.storage.core_repo import CoreRepository
+from bridge.storage.core_repo import CORE_DB, CORE_MIGRATIONS, CoreRepository
+from tests.next_release import prepare_schema
 
 _INET = (socket.AF_INET, socket.AF_INET6)
 _LOCAL_HOSTS = (None, "localhost", "127.0.0.1", "::1")
@@ -44,8 +45,15 @@ def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
 
 
+@pytest.fixture(params=["current", "next_release"])
+def schema(request: pytest.FixtureRequest) -> str:
+    """Repository tests run on this release's schema and on the next release's (rollback)."""
+    return str(request.param)
+
+
 @pytest.fixture
-def core_repo(tmp_path: Path) -> Iterator[CoreRepository]:
+def core_repo(tmp_path: Path, schema: str) -> Iterator[CoreRepository]:
+    prepare_schema(tmp_path / CORE_DB, CORE_MIGRATIONS, schema)
     repo = CoreRepository.open(tmp_path)
     yield repo
     repo.close()
