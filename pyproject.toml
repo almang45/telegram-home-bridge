@@ -15,6 +15,8 @@ dependencies = [
 [project.scripts]
 bridge = "bridge.main:main"
 bridge-healthcheck = "bridge.healthcheck:main"
+bridge-backup = "bridge.backup:main"
+bridge-notify = "bridge.notify:main"
 
 [dependency-groups]
 dev = [
