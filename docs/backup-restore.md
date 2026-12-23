@@ -21,7 +21,8 @@ but Podman:
    `~/.local/share/tg-bridge/backups/daily/<UTC date>/`. The first snapshot of each ISO week is
    also kept as `weekly/<year>-W<week>/`. Retention: 7 daily, 4 weekly; older ones are deleted.
    A failed run leaves the earlier snapshots alone.
-2. `tg-bridge-offsite` sends the backups directory to an encrypted off-machine
+2. `tg-bridge-offsite` (retries `restic backup` 10 times, 30 s apart, for a boot before the
+   network is up) sends the backups directory to an encrypted off-machine
    [restic](https://restic.net) repository, from a pinned `restic/restic` image, with the same
    retention (`forget --keep-daily 7 --keep-weekly 4 --prune`).
 

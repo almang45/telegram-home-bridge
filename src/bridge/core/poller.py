@@ -26,7 +26,7 @@ OUTAGE_ALERT_AFTER = 5
 
 
 def backoff(attempt: int, rng: random.Random | None = None) -> float:
-    """Exponential backoff with full jitter in [cap/2, cap]."""
+    """Exponential backoff with equal jitter: uniform in [cap/2, cap]."""
     cap = min(BACKOFF_MAX_S, BACKOFF_BASE_S * 2**attempt)
     return cap * (0.5 + (rng or random).random() / 2)
 

@@ -2,9 +2,14 @@
 # A fresh container from the local image, so it works while the bridge container is dead.
 [Unit]
 Description=Alert the admin chat that %i failed
+# A unit often fails while the network or Telegram is down: retry for about 20 minutes.
+StartLimitIntervalSec=1h
+StartLimitBurst=10
 
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartSec=2min
 ExecStart=/usr/bin/podman run --rm --no-healthcheck --read-only --cap-drop=ALL --security-opt=no-new-privileges \
   --userns=keep-id:uid=10001,gid=10001 \
   --secret tg-bridge-telegram-token,type=env,target=TELEGRAM_BOT_TOKEN \

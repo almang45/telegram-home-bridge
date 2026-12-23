@@ -34,6 +34,14 @@ restic() {
     "$restic_image" "$@"
 }
 
-restic backup --host tg-bridge --tag tg-bridge /backups
+# A run missed while the device was off starts at boot, often before the network is up.
+for ((try = 1; ; try++)); do
+  if restic backup --host tg-bridge --tag tg-bridge /backups; then break; fi
+  if ((try >= 10)); then
+    echo "tg-bridge-offsite: restic backup failed $try times" >&2
+    exit 1
+  fi
+  sleep 30
+done
 # Same retention as the local snapshots; prune drops the data nothing references any more.
 restic forget --host tg-bridge --tag tg-bridge --keep-daily 7 --keep-weekly 4 --prune

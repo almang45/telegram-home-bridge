@@ -45,6 +45,15 @@ def admin_chat_id(path: Path) -> int | None:
     value = raw.get("admin_chat_id") if isinstance(raw, dict) else None
     if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
         raise ConfigError(f"{path}: admin_chat_id must be an integer")
+    # Same rule as the bridge's config: never post ops messages into a family group.
+    groups = raw.get("groups") if isinstance(raw, dict) else None
+    chat_ids = (
+        {g.get("chat_id") for g in groups if isinstance(g, dict)}
+        if isinstance(groups, list)
+        else set()
+    )
+    if value is not None and value in chat_ids:
+        raise ConfigError(f"{path}: admin_chat_id must not be a group's chat_id")
     return value
 
 

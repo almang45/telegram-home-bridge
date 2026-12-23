@@ -108,3 +108,16 @@ def test_unusable_admin_chat_id_exits_78(
         notify.main(["tg-bridge.service"])
     assert exc.value.code == notify.EXIT_CONFIG
     assert sent == []
+
+
+def test_admin_chat_that_is_a_group_exits_78(
+    sent: list[tuple[str, int, str]], tmp_path: Path
+) -> None:
+    groups = [{"name": "fam", "chat_id": ADMIN}]
+    (tmp_path / "groups.yaml").write_text(
+        yaml.safe_dump({"admin_chat_id": ADMIN, "groups": groups}), encoding="utf-8"
+    )
+    with pytest.raises(SystemExit) as exc:
+        notify.main(["tg-bridge.service"])
+    assert exc.value.code == notify.EXIT_CONFIG
+    assert sent == []
