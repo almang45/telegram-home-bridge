@@ -336,6 +336,24 @@ def test_update_skips_a_stopped_bridge_before_building(host: Host) -> None:
     assert host.base_label() == f"{REPO}@sha256:1"
 
 
+def test_a_rollback_restores_previous_to_the_image_before_the_update(host: Host) -> None:
+    _deployed(host, 1)
+    _release(host, 2)
+    assert host.run(STABLE).returncode == 0  # :latest from 2, :previous from 1
+    before = _image_id(host, PREVIOUS)
+    _release(host, 3)
+    _auto_update(host, "rolled back")
+    assert host.run(script=UPDATE).returncode == 1
+    assert _image_id(host, PREVIOUS) == before
+
+
+def test_a_failure_without_a_new_build_records_nothing(host: Host) -> None:
+    _deployed(host, 1)
+    host.update(exit_codes={"auto-update --format": 125})
+    assert host.run(script=UPDATE).returncode == 125
+    assert not (host.state_dir / "failed-base").exists()
+
+
 def test_update_records_the_base_when_auto_update_itself_fails(host: Host) -> None:
     _deployed(host, 1)
     _release(host, 2)

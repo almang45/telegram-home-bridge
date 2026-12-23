@@ -121,6 +121,11 @@ def test_migrations_are_additive(path: Path) -> None:
 def test_grandfathered_and_shipped_migrations_exist() -> None:
     present = {_rel(p) for p in db.MIGRATIONS_DIR.glob("*/*.sql")}
     assert set(_GRANDFATHERED) <= set(_SHIPPED_SHA256) <= present
+    # A released file left unpinned: anything numbered at or below a pinned one per module.
+    for module in {name.split("/")[0] for name in _SHIPPED_SHA256}:
+        highest = max(n for n in _SHIPPED_SHA256 if n.startswith(f"{module}/"))
+        older = {n for n in present if n.startswith(f"{module}/") and n <= highest}
+        assert older <= set(_SHIPPED_SHA256)
 
 
 @pytest.mark.parametrize(("name", "sha256"), sorted(_SHIPPED_SHA256.items()))

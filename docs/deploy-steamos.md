@@ -207,9 +207,10 @@ v* tag -> CI lint, test, build, scan -> push ghcr.io/almang45/telegram-home-brid
 CI never builds the bundled target, so the Claude Code CLI only ever exists on this host.
 A stopped bridge is not updated (the run logs "tg-bridge not running: skipping update"):
 `podman auto-update` only restarts running units, so the new image would start later without the
-health-gated rollback. One build runs at a time (`flock` on `~/.local/state/tg-bridge/lock`; a
-second run waits). Any outcome other than a clean update or no change (rollback, a failed
-`podman auto-update`) records the release in `failed-base` and fails the unit.
+health-gated rollback. One build runs at a time (`flock` on `~/.local/state/tg-bridge/lock`, held across build and
+`podman auto-update`; a second run waits up to 15 minutes, then fails). Any outcome other than a clean update or no change (rollback, a failed
+`podman auto-update`) fails the unit; if this run built a new release, it also records it in
+`failed-base` and puts `:previous` back on the image before the update.
 `Persistent=true` runs a missed update at the next boot, usually before the network is up, so
 `tg-bridge-build` retries the pull for about 5 minutes. A failed build leaves `:latest` and
 `:previous` untouched. A rollback fails `tg-bridge-update.service` (see
@@ -249,6 +250,9 @@ wait for the next run.
 To a specific release, pinned so the timer does not move it forward again (the digest is on the
 release's CI run summary, "Pushed `ghcr.io/...@sha256:...`", or
 `podman image inspect --format '{{index .Config.Labels "io.github.almang45.tg-bridge.base"}}' localhost/tg-bridge:previous`):
+
+If that release ships a different `install_claude.py`, refresh the build dir from it first
+("Upgrade the build dir", with that release's tag), or the build refuses it.
 
 ```sh
 systemctl --user edit tg-bridge-update.service

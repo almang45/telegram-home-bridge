@@ -26,9 +26,12 @@ fi
 
 # One build at a time (timer and a manual run): the second waits, then finds it up to date.
 # flock is util-linux, part of the SteamOS base image.
+# tg-bridge-update already holds it (TG_BRIDGE_LOCKED); 15 min stays well inside its 2 h timeout.
 mkdir -p "$state_dir"
-exec 9>"$state_dir/lock"
-flock 9
+if [[ -z ${TG_BRIDGE_LOCKED:-} ]]; then
+  exec 9>"$state_dir/lock"
+  flock -w 900 9 || { echo "tg-bridge-build: another build holds $state_dir/lock" >&2; exit 1; }
+fi
 
 # A run missed while the device was off starts at boot, often before the network is up.
 for ((try = 1; ; try++)); do

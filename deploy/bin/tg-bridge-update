@@ -13,10 +13,23 @@ if ! systemctl --user is-active --quiet tg-bridge.service; then
   echo "tg-bridge not running: skipping update"
   exit 0
 fi
-"$(dirname "$0")/tg-bridge-build" "$channel"
+previous_image=${local_image%:*}:previous
+base_id() {
+  podman image inspect --format '{{index .Config.Labels "io.github.almang45.tg-bridge.base-id"}}' \
+    "$1" 2>/dev/null || true
+}
 
-candidate=$(podman image inspect --format \
-  '{{index .Config.Labels "io.github.almang45.tg-bridge.base-id"}}' "$local_image")
+# Held across build and auto-update, so a manual build cannot retag :latest in between.
+mkdir -p "$state_dir"
+exec 9>"$state_dir/lock"
+flock -w 900 9 || { echo "tg-bridge-update: another build holds $state_dir/lock" >&2; exit 1; }
+export TG_BRIDGE_LOCKED=1
+
+before=$(base_id "$local_image")
+# A rollback puts :latest back on the image the build just moved to :previous; restore the old one.
+old_previous=$(podman image inspect --format '{{.Id}}' "$previous_image" 2>/dev/null || true)
+"$(dirname "$0")/tg-bridge-build" "$channel"
+candidate=$(base_id "$local_image")
 rc=0
 result=$(podman auto-update --format '{{.Unit}} {{.Image}} {{.Updated}}') || rc=$?
 echo "$result"
@@ -24,9 +37,11 @@ updated=$(awk '$1 == "tg-bridge.service" { $1 = $2 = ""; sub(/^ +/, ""); print }
 # Anything but true/false (rolled back, failed, no line, podman error) leaves the release unproven;
 # the unit fails so it shows (and alerts).
 if [[ $rc != 0 || ($updated != true && $updated != false) ]]; then
-  # tg-bridge-build skips this base from now on, so the broken release is not redeployed nightly.
-  mkdir -p "$state_dir"
-  printf '%s\n' "$candidate" >"$state_dir/failed-base"
+  if [[ $candidate != "$before" ]]; then
+    # tg-bridge-build skips this base from now on, so the broken release is not redeployed nightly.
+    printf '%s\n' "$candidate" >"$state_dir/failed-base"
+    if [[ -n $old_previous ]]; then podman tag "$old_previous" "$previous_image"; fi
+  fi
   echo "tg-bridge update from $channel did not complete (podman auto-update exit $rc, result" \
     "\"${updated:-none}\"): the bridge stays on or was rolled back to the previous image" >&2
   exit $((rc == 0 ? 1 : rc))
