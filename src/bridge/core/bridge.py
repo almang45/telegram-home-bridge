@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from telegram import Update
 from telegram.error import BadRequest, Forbidden, TelegramError
 
+from bridge.core.alerts import Alerter
 from bridge.core.config import AppConfig
 from bridge.core.limits import DailyLimitError, Throttle, UserRateLimiter
 from bridge.core.logging import log_context, new_correlation_id
@@ -33,6 +34,9 @@ _GROUP_CHATS = frozenset({"group", "supergroup"})
 # after its last part.
 ALBUM_WINDOW_S = 1.5
 ALBUM_MAX_PARTS = 10  # the Bot API's media group limit
+# A single failure is noise (a bad photo, a model hiccup); this many in the window is an alert.
+REPEATED_FAILURES = 3
+REPEATED_WITHIN_S = 15 * 60
 
 AlbumKey = tuple[int, int | None, str]
 
@@ -127,6 +131,7 @@ class Bridge:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._telegram = telegram
+        self.alerts = Alerter(telegram, config.admin_chat_id, clock)
         # Messages sent before this are backlog from downtime, not live traffic.
         self._started_at = datetime.now(UTC)
         self._router = router
@@ -256,7 +261,11 @@ class Bridge:
             return None
         route = self._router.resolve(incoming.chat_id, incoming.thread_id)
         if route is None:
-            known = self._router.knows_chat(incoming.chat_id) or incoming.chat_id in self._migrated
+            known = (
+                self._router.knows_chat(incoming.chat_id)
+                or incoming.chat_id in self._migrated
+                or incoming.chat_id == self._config.admin_chat_id
+            )
             log.warning(
                 "update.rejected", extra={"reason": "unroutable" if known else "unknown_chat"}
             )
@@ -369,14 +378,24 @@ class Bridge:
         except TimeoutError:
             log.warning("handler.timeout")
             replies = [Reply(TIMEOUT_TEXT, inc.message_id)]
+            # A hung CLI or an expired OAuth token shows up as timeouts, not exceptions.
+            self._alert_repeated(f"handler.failed:{route.group.name}", route.group.name, "messages")
         except DailyLimitError as exc:
             log.warning("handler.daily_limit", extra={"group": route.group.name})
             notify = self._daily_notice.first_rejection((route.group.name, exc.day), allowed=False)
             replies = [Reply(DAILY_TEXT, inc.message_id)] if notify else []
+            # Once per group and day: the hourly alert cooldown alone would repeat it all day.
+            if notify:
+                self.alerts.alert(
+                    f"daily_limit:{route.group.name}:{exc.day}",
+                    f"Group {route.group.name} used its {exc.cap} model calls for {exc.day}; "
+                    "the bot answers again after local midnight.",
+                )
         except Exception:
             # Isolates handler bugs: the chat gets a generic reply and polling continues.
             log.exception("handler.failed")
             replies = [Reply(FAILED_TEXT, inc.message_id)]
+            self._alert_repeated(f"handler.failed:{route.group.name}", route.group.name, "messages")
         # Completed before sending: a crash now loses a reply instead of sending it twice.
         self._complete(*(part.update_id for part in parts))
         log.info(
@@ -470,8 +489,19 @@ class Bridge:
                 except Exception:
                     # Retried on the next tick; one bad run must not end the schedule.
                     log.exception("job.failed")
+                    key = f"job.failed:{group.name}:{job.name}"
+                    self._alert_repeated(key, group.name, job.name)
                     continue
                 await self._deliver(group.chat_id, group.thread_id, out)
+
+    def _alert_repeated(self, key: str, group: str, what: str) -> None:
+        self.alerts.alert(
+            key,
+            f"Group {group}: {what} failed {REPEATED_FAILURES} times within "
+            f"{REPEATED_WITHIN_S // 60} min. Details: journalctl --user -u tg-bridge",
+            times=REPEATED_FAILURES,
+            within_s=REPEATED_WITHIN_S,
+        )
 
     async def _stop_spinner(self, incoming: Incoming) -> None:
         # A rejected button press is still answered, or the client spins until it times out.

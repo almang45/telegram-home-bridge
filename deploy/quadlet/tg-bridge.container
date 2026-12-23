@@ -7,6 +7,8 @@ Documentation=https://github.com/almang45/telegram-home-bridge/blob/master/docs/
 # A crash loop ends in `failed` instead of restarting forever.
 StartLimitIntervalSec=15min
 StartLimitBurst=5
+# Alerts the admin chat from a fresh container once the unit gives up (#29).
+OnFailure=tg-bridge-notify@%n.service
 
 [Container]
 ContainerName=tg-bridge
@@ -17,8 +19,9 @@ Pull=never
 Secret=tg-bridge-telegram-token,type=env,target=TELEGRAM_BOT_TOKEN
 Secret=tg-bridge-claude-token,type=env,target=CLAUDE_CODE_OAUTH_TOKEN
 Environment=BRIDGE_CONFIG_FILE=/config/groups.yaml
-Volume=%h/.local/share/tg-bridge/data:/data:Z
-Volume=%h/.config/tg-bridge/groups.yaml:/config/groups.yaml:ro,Z
+# Shared SELinux label (z): the backup and notify containers mount the same paths.
+Volume=%h/.local/share/tg-bridge/data:/data:z
+Volume=%h/.config/tg-bridge/groups.yaml:/config/groups.yaml:ro,z
 # The image runs as 10001; mapping the host user onto it keeps the data dir owned by the host user.
 UserNS=keep-id:uid=10001,gid=10001
 ReadOnly=true

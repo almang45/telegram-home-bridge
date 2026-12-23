@@ -14,6 +14,9 @@ needs only Podman, systemd and `tar`, which SteamOS ships.
 | `~/.local/share/tg-bridge/data/` | `/data`: SQLite databases, Claude Code CLI config |
 | `~/.local/share/tg-bridge/build/Containerfile` | recipe of the local image ([`deploy/bundled/Containerfile`](../deploy/bundled/Containerfile)) |
 | `~/.local/bin/tg-bridge-build` | builds the local image ([`deploy/bin/tg-bridge-build`](../deploy/bin/tg-bridge-build)) |
+| `~/.config/systemd/user/tg-bridge-notify@.service` | admin alert when a unit fails ([`deploy/systemd/`](../deploy/systemd)) |
+| `~/.config/systemd/user/tg-bridge-backup.{service,timer}`, `~/.local/bin/tg-bridge-offsite` | daily backup ([backup-restore.md](backup-restore.md)) |
+| `~/.local/share/tg-bridge/backups/` | local snapshots, 7 daily + 4 weekly |
 | podman secrets `tg-bridge-telegram-token`, `tg-bridge-claude-token` | the two tokens, in `~/.local/share/containers/storage/secrets` |
 
 ## Why the host builds its own image
@@ -71,6 +74,7 @@ install -D -m 0644 deploy/quadlet/tg-bridge.container ~/.config/containers/syste
 install -D -m 0644 deploy/bundled/Containerfile ~/.local/share/tg-bridge/build/Containerfile
 install -D -m 0644 scripts/install_claude.py ~/.local/share/tg-bridge/build/install_claude.py
 install -D -m 0755 deploy/bin/tg-bridge-build ~/.local/bin/tg-bridge-build
+install -D -m 0644 deploy/systemd/tg-bridge-notify@.service ~/.config/systemd/user/tg-bridge-notify@.service
 install -d -m 0700 ~/.config/tg-bridge ~/.local/share/tg-bridge/data
 ```
 
@@ -181,6 +185,43 @@ ssh`): the generated service, healthy start via `Notify=healthy`, secrets presen
 container but in neither `podman inspect` nor the unit files, read-only root, no capabilities,
 `deck`-owned data, and exit 78 failing the unit without restarts. It refuses to run where a
 real install exists.
+
+## Alerts to the admin chat (#29)
+
+Set `admin_chat_id` in `groups.yaml` to a chat that is not one of the groups, e.g. your private
+chat with the bot (its id is your Telegram user id; send the bot `/start` once so it may write
+to you) or a separate ops group with the bot in it. Unset, there are no alerts and the bridge
+logs `alerts.disabled` once at start. The bot never leaves or answers in the admin chat.
+
+| Alert | Raised by | When |
+|---|---|---|
+| unit failed: `tg-bridge.service` (failed start, crash loop past 5 starts in 15 min, bad config exit 78) | `OnFailure=` -> `tg-bridge-notify@` in a fresh container | works while the bridge container is dead |
+| unit failed: `tg-bridge-backup.service` (backup or off-site copy) | `OnFailure=` | once per failed run; every day until the off-site copy is configured or turned off (`TG_BRIDGE_OFFSITE=off`, [backup-restore.md](backup-restore.md)) |
+| repeated handler errors | bridge | 3 failures or timeouts of a group's messages (or failures of one scheduled job) within 15 min |
+| daily limit reached | bridge | first message refused by `limits.daily_model_calls`, once per group and day |
+| Telegram unreachable | poller | after 5 failed polls in a row; sent once polling works again |
+
+Deduplication and rate limit: one alert per kind (and group) per hour, at most 10 alerts per
+hour in total; alerts raised while Telegram is unreachable wait and are sent after the first
+good poll, repeats only update the waiting one. So a network outage of any length gives one
+message, not one per retry (`test_minutes_of_network_outage_make_one_admin_alert`). Alerts
+name groups, units and counts only: never message text, photos, model output, tokens or user
+ids. `OnFailure=` alerts come from systemd, which only fails a unit after its restarts are used
+up, so a crash loop gives one alert too.
+
+The notifier reads only `admin_chat_id` from `groups.yaml`, so a config the bridge rejects still
+alerts; a `groups.yaml` that is not valid YAML at all does not (the journal has it). A revoked or
+wrong bot token can never alert: every alert goes through that bot. A permanent send error (bot
+blocked or removed from the admin chat) drops the alert and logs `alert.dropped` at ERROR.
+
+Verify on the box:
+
+1. Config: `systemctl --user restart tg-bridge`; `journalctl --user -u tg-bridge -o cat | grep alerts.disabled`
+   prints nothing once `admin_chat_id` is set.
+2. Unit failure: `systemctl --user start tg-bridge-notify@test.service` sends
+   "tg-bridge host: test failed" to the admin chat.
+3. Network: with the bridge running, turn Wi-Fi/Ethernet off for 3 minutes, then on again:
+   exactly one "Telegram API was unreachable" message arrives within a minute.
 
 ## Operate
 

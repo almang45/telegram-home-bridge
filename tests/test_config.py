@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 import yaml
 
+from bridge import notify
 from bridge.core.config import ConfigError, load_config, load_settings
 from bridge.core.model import PHOTO_BUDGET_S, WORST_CASE_S
 from bridge.handlers import REGISTRY
@@ -35,6 +36,7 @@ def test_example_config_is_valid(tmp_path: Path) -> None:
             HandlerDeps(group, config, FakeModelClient(), tmp_path, FakeTelegram())
         )
     assert pantry.db == (tmp_path / "pantry.db").resolve()
+    assert config.admin_chat_id is None
     assert config.model_for(config.groups[0]) == "claude-sonnet-5-5"
     assert config.model_for(pantry) == "claude-haiku-5-5"
 
@@ -64,6 +66,8 @@ def test_example_config_is_valid(tmp_path: Path) -> None:
         ),
         ({"groups": [_group(calorie={"daily_target_kcal": 10})]}, "groups.0.calorie"),
         ({"groups": [_group(calorie={"typo": 1})]}, "groups.0.calorie.typo"),
+        ({"groups": [_group()], "admin_chat_id": -1}, "admin_chat_id must not be"),
+        ({"groups": [_group()], "admin_chat_id": "ops"}, "admin_chat_id"),
     ],
 )
 def test_invalid_config_names_the_field(tmp_path: Path, data: object, field: str) -> None:
@@ -144,3 +148,21 @@ def test_secrets_not_in_repr_or_logs(
     for name in ("TELEGRAM_BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
         assert secrets_env[name] not in rendered
     assert settings.telegram_bot_token.get_secret_value() == secrets_env["TELEGRAM_BOT_TOKEN"]
+
+
+@pytest.mark.parametrize(
+    ("value", "valid"), [(-4242, True), ("-4242", False), (True, False), (-4242.0, False)]
+)
+def test_bridge_and_notifier_agree_on_admin_chat_id(
+    tmp_path: Path, value: object, valid: bool
+) -> None:
+    # Both read groups.yaml; a value only one accepts means alerts from only one of them.
+    data = {"groups": [_group()], "admin_chat_id": value}
+    if valid:
+        assert _load(tmp_path, data).admin_chat_id == value
+        assert notify.admin_chat_id(tmp_path / "groups.yaml") == value
+        return
+    with pytest.raises(ConfigError, match="admin_chat_id"):
+        _load(tmp_path, data)
+    with pytest.raises(ConfigError, match="admin_chat_id"):
+        notify.admin_chat_id(tmp_path / "groups.yaml")

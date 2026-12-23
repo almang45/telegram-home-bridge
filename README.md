@@ -172,13 +172,17 @@ podman run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
   -v bridge-data:/data telegram-home-bridge:dev
 ```
 
-Backing up and restoring the databases: [docs/backup-restore.md](docs/backup-restore.md).
+Backing up and restoring the databases: [docs/backup-restore.md](docs/backup-restore.md). On the deploy host the daily backup unit
+fails, and alerts once a day, until the off-site copy is configured or turned off with
+`TG_BRIDGE_OFFSITE=off`.
 Production install on SteamOS (rootless Quadlet, podman secrets, start at boot):
 [docs/deploy-steamos.md](docs/deploy-steamos.md).
 
 ## Configuration
 
 Copy `config/groups.example.yaml` to `config/groups.yaml` (git-ignored) and fill in real ids.
+Optional `admin_chat_id`: a chat outside `groups` that receives operator alerts
+([docs/deploy-steamos.md](docs/deploy-steamos.md#alerts-to-the-admin-chat-29)).
 The file is validated at start (unique `chat_id`/`thread_id`, registered handler, `db` under the
 data dir, known `tz`); any error is logged with the offending field and the process exits 78.
 

@@ -132,6 +132,7 @@ class FakeTelegram:
         self.bot_username: str | None = "family_bot"
         self.commands: dict[int, tuple[str, ...]] = {}
         self.command_errors: list[BaseException] = []
+        self.send_errors: list[BaseException] = []
 
     async def get_updates(self, offset: int | None, timeout: int) -> Sequence[Update]:
         self.offsets.append(offset)
@@ -146,6 +147,8 @@ class FakeTelegram:
         return tuple(self.server)
 
     async def send(self, chat_id: int, thread_id: int | None, reply: Reply) -> int:
+        if self.send_errors:
+            raise self.send_errors.pop(0)
         self.sent.append((chat_id, thread_id, reply.text))
         self.replies.append(reply)
         return 1000 + len(self.sent)

@@ -13,8 +13,9 @@ units=$HOME/.config/containers/systemd
 unit=$units/tg-bridge.container
 config=$HOME/.config/tg-bridge
 data=$HOME/.local/share/tg-bridge/data
+notify_unit=$HOME/.config/systemd/user/tg-bridge-notify@.service
 
-for path in "$unit" "$config" "$data"; do
+for path in "$unit" "$config" "$data" "$notify_unit"; do
   if [[ -e $path ]]; then
     echo "refusing to run: $path exists (a real install?)" >&2
     exit 2
@@ -30,7 +31,7 @@ done
 cleanup() {
   systemctl --user stop tg-bridge.service 2>/dev/null || true
   systemctl --user reset-failed tg-bridge.service 2>/dev/null || true
-  rm -rf "$unit" "$unit.d" "$config"
+  rm -rf "$unit" "$unit.d" "$config" "$notify_unit"
   podman unshare rm -rf "$HOME/.local/share/tg-bridge/data"
   podman secret rm tg-bridge-telegram-token tg-bridge-claude-token >/dev/null 2>&1 || true
   podman rmi localhost/tg-bridge:smoke >/dev/null 2>&1 || true
@@ -53,6 +54,8 @@ mkdir -p "$units" "$config" "$data"
 cp "$here/../config/groups.example.yaml" "$config/groups.yaml"
 podman tag "$image" localhost/tg-bridge:smoke
 sed 's|^Image=.*|Image=localhost/tg-bridge:smoke|' "$here/quadlet/tg-bridge.container" > "$unit"
+mkdir -p "$(dirname "$notify_unit")"
+sed 's|localhost/tg-bridge:latest|localhost/tg-bridge:smoke|' "$here/systemd/tg-bridge-notify@.service" > "$notify_unit"
 
 # Phase 1: a stand-in process that beats like the poller, so the unit can become healthy.
 mkdir -p "$unit.d"
@@ -98,4 +101,15 @@ state=$(systemctl --user is-failed tg-bridge.service || true)
 [[ $status == 78 && $restarts == 0 && $state == failed ]] \
   || fail "fake token: status=$status state=$state restarts=$restarts"
 echo "ok: bad config fails the unit without restarts"
+# OnFailure= ran bridge-notify in a fresh container; the example config has no admin chat.
+notifier=tg-bridge-notify@tg-bridge.service.service
+notified() {
+  grep -q '"alerts.disabled"' < <(journalctl --user -u "$notifier" --since "-2min" -o cat)
+}
+for _ in $(seq 30); do
+  if notified; then break; fi
+  sleep 1
+done
+notified || fail "OnFailure did not run bridge-notify"
+echo "ok: OnFailure ran the notifier"
 echo "PASS"

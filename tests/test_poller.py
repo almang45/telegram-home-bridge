@@ -199,3 +199,54 @@ def test_backoff_is_capped_with_jitter() -> None:
 def test_retry_after_accepts_int_and_timedelta() -> None:
     assert retry_after_seconds(RetryAfter(3)) == 3
     assert retry_after_seconds(RetryAfter(timedelta(seconds=2))) == 2
+
+
+async def test_minutes_of_network_outage_make_one_admin_alert(
+    tmp_path: Path, core_repo: CoreRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admin = -4242
+    clock = [0.0]
+
+    async def fake_sleep(delay: float) -> None:
+        clock[0] += delay
+
+    monkeypatch.setattr(poller_mod, "_pause", fake_sleep)
+    tg = FakeTelegram([make_update(1, text="after")])
+    # Twelve failed polls: 3.5 to 7 minutes of jittered backoff on the fake clock.
+    tg.errors = [NetworkError("down")] * 12
+    config = make_config(tmp_path, [group("a", GROUP_A)], admin_chat_id=admin)
+    router = Router.build(config, REGISTRY, FakeModelClient(), core_repo, tmp_path, files=tg)
+    bridge = Bridge(tg, router, core_repo, config, lambda: clock[0])
+    poller = Poller(tg, bridge, core_repo, tmp_path / "hb", poll_timeout=1)
+    await _run(poller, bridge, tg, replies=2)
+
+    assert clock[0] > 3 * 60
+    alerts = tg.texts(admin)
+    assert len(alerts) == 1
+    assert "unreachable" in alerts[0]
+    assert "12 failed polls" in alerts[0]
+    assert tg.texts(GROUP_A) == ["after"]
+
+    # A second outage within the hour is logged, not alerted again.
+    tg.errors = [NetworkError("down")] * 6
+    tg.server = [make_update(2, text="again")]
+    await _run(poller, bridge, tg, replies=3)
+    assert tg.texts(admin) == alerts
+
+
+async def test_failing_alert_flush_does_not_stop_polling(
+    tmp_path: Path,
+    core_repo: CoreRepository,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tg = FakeTelegram([make_update(1, text="ok")])
+    poller, bridge = _poller(tmp_path, core_repo, tg, [group("a", GROUP_A)])
+
+    async def broken_flush() -> None:
+        raise RuntimeError("alerter bug")
+
+    monkeypatch.setattr(bridge.alerts, "flush", broken_flush)
+    await _run(poller, bridge, tg, replies=1)
+    assert tg.texts(GROUP_A) == ["ok"]
+    assert "alert.flush_failed" in caplog.messages

@@ -21,6 +21,7 @@ class DailyLimitError(Exception):
     def __init__(self, day: str, cap: int) -> None:
         super().__init__(f"daily model call cap {cap} reached for {day}")
         self.day = day
+        self.cap = cap
 
 
 class TokenBucket:
