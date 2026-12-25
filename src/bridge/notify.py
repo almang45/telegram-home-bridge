@@ -47,10 +47,11 @@ def admin_chat_id(path: Path) -> int | None:
         raise ConfigError(f"{path}: admin_chat_id must be an integer")
     # Same rule as the bridge's config: never post ops messages into a family group.
     groups = raw.get("groups") if isinstance(raw, dict) else None
+    # A list, not a set: a malformed chat_id may be unhashable, and the alert must still go out.
     chat_ids = (
-        {g.get("chat_id") for g in groups if isinstance(g, dict)}
+        [g.get("chat_id") for g in groups if isinstance(g, dict)]
         if isinstance(groups, list)
-        else set()
+        else []
     )
     if value is not None and value in chat_ids:
         raise ConfigError(f"{path}: admin_chat_id must not be a group's chat_id")

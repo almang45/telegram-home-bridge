@@ -85,6 +85,7 @@ def test_missing_token_exits_78(monkeypatch: pytest.MonkeyPatch, sent: object) -
     "groups",
     [
         [{"name": "g", "chat_id": -1, "handler": "no-such-handler", "allowed_users": [1]}],
+        [{"name": "g", "chat_id": [-1]}],
         "not a list",
     ],
 )
